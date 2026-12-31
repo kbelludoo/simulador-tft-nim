@@ -292,6 +292,17 @@ proc evalShopBuyScore(p: Player, uid: int, judge: JudgeFn, pol: PolicyParams): f
   elif curOwned == 0 and p.board.len < p.level:
     score += pol.wFillBoard
 
+  # Bonus de sinergia: premia cartas que compartilham traits com o tabuleiro atual
+  let ut = UnitCatalog[uid].traits
+  var matchedTrait0 = false
+  var matchedTrait1 = false
+  for u in p.board:
+    let bt = UnitCatalog[u.unitId].traits
+    if bt[0] == ut[0] or bt[1] == ut[0]: matchedTrait0 = true
+    if bt[0] == ut[1] or bt[1] == ut[1]: matchedTrait1 = true
+  if matchedTrait0: score += 2.5
+  if matchedTrait1: score += 2.5
+
   # Avalia ganho marginal com a julgadora se couber no tabuleiro
   if p.board.len < p.level and pol.wJudgeDelta > 0.0:
     let basePower = p.lastPower
@@ -322,7 +333,7 @@ proc playPlanningPhase(p: var Player, pool: var Pool, rng: var Rng, round: int,
   if p.gold >= int(pol.lateLevelGold) and p.level < MaxLevel and round >= 12:
     discard buyXp(p)
 
-  let maxPasses = max(1, 1 + int(pol.maxRerolls))
+  let maxPasses = max(3, 1 + int(pol.maxRerolls) * 2)
   let minBuy = int(pol.minBuyGold)
   # Avalia loja e compra cartas que aumentam forca ou formam pares/estrelas
   for passIdx in 0..<maxPasses:
@@ -380,17 +391,19 @@ proc returnPlayerToPool(p: Player, pool: var Pool) =
     returnToPool(pool, u.unitId, copiesForStar(u.star))
 
 proc stageBaseDamage(round: int): int {.inline.} =
-  if round <= 4: 0
-  elif round <= 9: 2
-  elif round <= 14: 4
-  elif round <= 19: 6
-  elif round <= 24: 8
-  elif round <= 29: 11
-  elif round <= 34: 14
-  else: 18
+  if round <= 5: 0
+  elif round <= 10: 1
+  elif round <= 16: 3
+  elif round <= 22: 5
+  elif round <= 28: 7
+  elif round <= 34: 10
+  else: 13
 
-proc isComponentRound(round: int): bool {.inline.} =
-  round == 1 or round == 2 or round == 3 or round == 7 or round == 13 or round == 19 or round == 25 or round == 31
+proc componentsForRound(round: int): int {.inline.} =
+  case round
+  of 1, 2, 3: 3
+  of 6, 10, 14, 18, 22, 26, 30, 34: 2
+  else: 0
 
 proc initPlayer(id: int, seed: uint64, matchIndex: int): Player =
   result.id = id
@@ -430,7 +443,8 @@ proc simulateMatchWithPolicies*(seed: uint64, matchIndex: int,
         let streak = streakBonus(max(players[i].winStreak, players[i].lossStreak))
         players[i].gold += baseIncome + interest + streak
         addXp(players[i], 2)
-      if isComponentRound(round):
+      let dropN = componentsForRound(round)
+      for _ in 0..<dropN:
         players[i].itemBag.add(rng.nextInt(NumComponents))
       players[i].shop = rollShop(pool, players[i].level, rng)
       playPlanningPhase(players[i], pool, rng, round, judge, policies[i])
@@ -462,8 +476,8 @@ proc simulateMatchWithPolicies*(seed: uint64, matchIndex: int,
       let aWon = rng.nextFloat() < probA
       let winner = if aWon: a else: b
       let loser = if aWon: b else: a
-      let winUnitsLeft = max(1, (if aWon: players[a].board.len else: players[b].board.len) -
-                                (if abs(diffAB) < 0.8: max(1, players[loser].board.len - 1) else: players[loser].board.len div 2))
+      let winUnitsLeft = clamp((if aWon: players[a].board.len else: players[b].board.len) -
+                               (if abs(diffAB) < 0.8: max(1, players[loser].board.len - 1) else: players[loser].board.len div 2), 1, 4)
       let dmg = max(1, baseDmg + winUnitsLeft)
 
       players[winner].gold += 1
