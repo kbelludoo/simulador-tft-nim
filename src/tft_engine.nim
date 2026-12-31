@@ -1,7 +1,7 @@
 ## Motor de simulacao offline de TFT (8 jogadores, economia, loja, pool e combate).
 
 import std/algorithm
-import tft_rng, tft_types, tft_judge
+import tft_rng, tft_types, tft_judge, tft_policy
 
 proc calcInterest*(gold: int): int {.inline.} =
   if gold <= 0: 0
@@ -250,49 +250,53 @@ proc deployBestBoard*(p: var Player, judge: JudgeFn) =
 
   p.lastPower = judge(Board(units: p.board, level: p.level))
 
-proc evalShopBuyScore(p: Player, uid: int, judge: JudgeFn): float64 =
+proc evalShopBuyScore(p: Player, uid: int, judge: JudgeFn, pol: PolicyParams): float64 =
   let cost = UnitCatalog[uid].cost
   let curOwned = p.countOwnedCopies(uid)
-  var score = float64(cost) * 1.15
+  var score = float64(cost) * pol.wCost
   if curOwned == 2:
-    score += 12.0 # fecha 2 estrelas
+    score += pol.wStar2 # fecha 2 estrelas
   elif curOwned == 1:
-    score += 3.0  # par
+    score += pol.wPair  # par
   elif curOwned == 5 or curOwned == 8:
-    score += 20.0 # perto de 3 estrelas
+    score += pol.wStar3 # perto de 3 estrelas
   elif curOwned == 0 and p.board.len < p.level:
-    score += 4.0
+    score += pol.wFillBoard
 
   # Avalia ganho marginal com a julgadora se couber no tabuleiro
-  if p.board.len < p.level:
+  if p.board.len < p.level and pol.wJudgeDelta > 0.0:
     let basePower = p.lastPower
     var tempUnits = p.board
     tempUnits.add(UnitInstance(unitId: uid, star: 1, components: [-1, -1, -1], compCount: 0))
     let delta = judge(Board(units: tempUnits, level: p.level)) - basePower
-    score += delta * 0.8
+    score += delta * pol.wJudgeDelta
   score
 
-proc playPlanningPhase(p: var Player, pool: var Pool, rng: var Rng, round: int, judge: JudgeFn) =
+proc playPlanningPhase(p: var Player, pool: var Pool, rng: var Rng, round: int,
+                       judge: JudgeFn, pol: PolicyParams) =
   # Compra XP em marcos usuais de nivel mantendo economia
+  let adjRound = round + int(pol.levelShift)
   let targetLevel =
-    if round >= 25: 9
-    elif round >= 20: 8
-    elif round >= 15: 7
-    elif round >= 10: 6
-    elif round >= 6: 5
-    elif round >= 4: 4
+    if adjRound >= 25: 9
+    elif adjRound >= 20: 8
+    elif adjRound >= 15: 7
+    elif adjRound >= 10: 6
+    elif adjRound >= 6: 5
+    elif adjRound >= 4: 4
     else: p.level
 
-  let reserveGold = if p.hp <= 30: 0 elif round <= 6: 0 else: 40
+  let reserveGold = if p.hp <= int(pol.panicHp): 0 elif round <= 6: 0 else: int(pol.reserveGold)
   while p.level < targetLevel and p.gold - XpCost >= reserveGold:
     if not buyXp(p): break
 
-  # Se tiver mais de 50 de ouro e nivel < 10 no late game, sobe nivel
-  if p.gold >= 58 and p.level < MaxLevel and round >= 12:
+  # Se tiver mais ouro que lateLevelGold e nivel < 10 no late game, sobe nivel
+  if p.gold >= int(pol.lateLevelGold) and p.level < MaxLevel and round >= 12:
     discard buyXp(p)
 
+  let maxPasses = max(1, 1 + int(pol.maxRerolls))
+  let minBuy = int(pol.minBuyGold)
   # Avalia loja e compra cartas que aumentam forca ou formam pares/estrelas
-  for _ in 0..1: # primeira passada com loja atual; segunda apenas se reroll
+  for passIdx in 0..<maxPasses:
     var boughtInPass = true
     while boughtInPass:
       boughtInPass = false
@@ -305,10 +309,10 @@ proc playPlanningPhase(p: var Player, pool: var Pool, rng: var Rng, round: int, 
         if p.gold < cost: continue
         let willUpgrade = p.countCopies(uid, 1) >= 2
         if p.bench.len >= BenchSize and not willUpgrade: continue
-        let isUrgent = p.board.len < p.level or willUpgrade or p.hp <= 35
-        if not isUrgent and p.gold - cost < 10 and round >= 5:
+        let isUrgent = p.board.len < p.level or willUpgrade or p.hp <= int(pol.rerollPanicHp)
+        if not isUrgent and p.gold - cost < minBuy and round >= 5:
           continue
-        let sc = evalShopBuyScore(p, uid, judge)
+        let sc = evalShopBuyScore(p, uid, judge, pol)
         if sc > bestScore:
           bestScore = sc
           bestSlot = s
@@ -328,8 +332,10 @@ proc playPlanningPhase(p: var Player, pool: var Pool, rng: var Rng, round: int, 
           worstIdx = i
       discard sellBenchUnit(p, pool, worstIdx)
 
-    # Reroll com economia (>50 ouro) ou desespero (HP <= 35)
-    let canReroll = (p.gold > 50 and round >= 8) or (p.hp <= 35 and p.gold >= 6)
+    if passIdx + 1 >= maxPasses:
+      break
+    # Reroll com economia ou desespero
+    let canReroll = (p.gold > int(pol.rerollGold) and round >= 8) or (p.hp <= int(pol.rerollPanicHp) and p.gold >= 6)
     if canReroll and p.gold >= RerollCost:
       p.gold -= RerollCost
       p.shop = rollShop(pool, p.level, rng)
@@ -369,7 +375,9 @@ proc initPlayer(id: int, seed: uint64, matchIndex: int): Player =
   for s in 0..<ShopSize:
     result.shop[s] = -1
 
-proc simulateMatch*(seed: uint64, matchIndex: int = 1, judge: JudgeFn = forcaRegraFixa): MatchResult =
+proc simulateMatchWithPolicies*(seed: uint64, matchIndex: int,
+                                judge: JudgeFn,
+                                policies: array[NumPlayers, PolicyParams]): MatchResult =
   var rng = initRng(seed xor (uint64(matchIndex) * 0x9E3779B97F4A7C15'u64))
   var pool = initPool()
   var players: array[NumPlayers, Player]
@@ -396,7 +404,7 @@ proc simulateMatch*(seed: uint64, matchIndex: int = 1, judge: JudgeFn = forcaReg
       if isComponentRound(round):
         players[i].itemBag.add(rng.nextInt(NumComponents))
       players[i].shop = rollShop(pool, players[i].level, rng)
-      playPlanningPhase(players[i], pool, rng, round, judge)
+      playPlanningPhase(players[i], pool, rng, round, judge, policies[i])
 
     # Pareamento deterministico dos vivos
     var aliveIds: array[NumPlayers, int]
@@ -520,3 +528,10 @@ proc simulateMatch*(seed: uint64, matchIndex: int = 1, judge: JudgeFn = forcaReg
       units: p.board,
       traits: calcTraits(Board(units: p.board, level: p.level))
     )
+
+proc simulateMatch*(seed: uint64, matchIndex: int = 1, judge: JudgeFn = forcaRegraFixa): MatchResult =
+  var policies: array[NumPlayers, PolicyParams]
+  let def = defaultPolicy()
+  for i in 0..<NumPlayers:
+    policies[i] = def
+  simulateMatchWithPolicies(seed, matchIndex, judge, policies)
