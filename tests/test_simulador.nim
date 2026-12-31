@@ -1,7 +1,7 @@
 ## Suite de testes das regras do simulador offline de TFT.
 
-import std/[unittest, json, math]
-import ../src/[tft_rng, tft_types, tft_judge, tft_engine, tft_export]
+import std/[unittest, json]
+import ../src/[tft_rng, tft_types, tft_judge, tft_ternary, tft_engine, tft_export]
 
 proc placementsAreUnique(res: MatchResult): bool =
   var seen: array[1..NumPlayers, bool]
@@ -149,3 +149,24 @@ suite "Regras de TFT":
       let t0 = p0["traits"][0]
       for field in ["name", "num_units", "style", "tier_current", "tier_total"]:
         check t0.hasKey(field)
+
+  test "Julgadora ternaria 512: carregamento, determinismo e simulacao completa":
+    ativarJulgadoraTernaria("pesos/pesos_ternario_512.bin")
+    check gTernaryModel.entrada == 556
+    check gTernaryModel.oculto == 512
+    check gTernaryModel.w1.len == 512 * 556
+    check gTernaryModel.w2.len == 2 * 512
+
+    let b = Board(
+      level: 8,
+      units: @[
+        UnitInstance(unitId: 0, star: 2, components: [0, 1, 2], compCount: 3),
+        UnitInstance(unitId: 5, star: 2, components: [3, -1, -1], compCount: 1)
+      ]
+    )
+    let v1 = forcaTernaria(b)
+    let v2 = forcaTernaria(b)
+    check v1 == v2
+
+    let res = simulateMatch(777'u64, 1, forcaTernaria)
+    check placementsAreUnique(res)
