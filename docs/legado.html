@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Benchmark — Julgadora Ternária TFT (Nim → JS)</title>
+  <style>
+    :root {
+      --bg: #0f1117;
+      --card: #171b24;
+      --border: #2a3142;
+      --text: #e8ecf4;
+      --muted: #93a0b8;
+      --accent: #4f8cff;
+      --accent-hover: #3a76e8;
+      --ok: #38c172;
+      --warn: #f6ad55;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 2rem 1rem;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    .wrap { max-width: 820px; margin: 0 auto; }
+    h1 { margin: 0 0 0.4rem; font-size: 1.7rem; }
+    .sub { color: var(--muted); margin: 0 0 1.5rem; font-size: 0.95rem; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 1.25rem;
+      margin-bottom: 1rem;
+    }
+    .meta-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+      gap: 0.75rem;
+    }
+    .meta-item {
+      background: #11151d;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.75rem;
+    }
+    .meta-label { font-size: 0.75rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .meta-val { font-size: 1.1rem; font-weight: 600; margin-top: 0.2rem; }
+    .actions { display: flex; flex-wrap: wrap; gap: 0.75rem; margin-top: 1rem; }
+    button {
+      background: var(--accent);
+      color: #fff;
+      border: none;
+      border-radius: 8px;
+      padding: 0.7rem 1.25rem;
+      font-size: 0.95rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:hover:not(:disabled) { background: var(--accent-hover); }
+    button.secondary { background: #263042; }
+    button.secondary:hover:not(:disabled) { background: #313f57; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    #status { font-size: 0.9rem; color: var(--muted); margin-top: 0.75rem; }
+    #status.ok { color: var(--ok); }
+    #status.warn { color: var(--warn); }
+    table { width: 100%; border-collapse: collapse; margin-top: 0.5rem; font-size: 0.92rem; }
+    th, td { text-align: left; padding: 0.55rem 0.4rem; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 600; }
+    code { background: #0c0f15; padding: 0.15rem 0.35rem; border-radius: 4px; font-size: 0.88em; }
+    .footer { margin-top: 1.5rem; font-size: 0.82rem; color: var(--muted); }
+    a { color: #7db0ff; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Benchmark — Julgadora Ternária TFT</h1>
+    <p class="sub">
+      Execução 100% no seu navegador a partir do mesmo código Nim do simulador, carregando os pesos compactos via <code>fetch</code>.
+    </p>
+
+    <div class="card">
+      <div class="meta-grid">
+        <div class="meta-item">
+          <div class="meta-label">Caminho</div>
+          <div class="meta-val" id="m-path">carregando…</div>
+        </div>
+        <div class="meta-item">
+          <div class="meta-label">Arquitetura</div>
+          <div class="meta-val" id="m-arch">carregando…</div>
+        </div>
+        <div class="meta-item">
+          <div class="meta-label">Pesos (.bin)</div>
+          <div class="meta-val" id="m-size">carregando…</div>
+        </div>
+        <div class="meta-item">
+          <div class="meta-label">Vocabulário</div>
+          <div class="meta-val" id="m-vocab">carregando…</div>
+        </div>
+      </div>
+
+      <div class="actions">
+        <button id="btn-judge" disabled>Medir Julgadora (50.000 avaliações)</button>
+        <button id="btn-sim" class="secondary" disabled>Medir Simulador Completo (25 partidas)</button>
+      </div>
+      <div id="status">Baixando <code>pesos/pesos_ternario_512.bin</code>…</div>
+    </div>
+
+    <div class="card" id="card-judge" style="display:none">
+      <h2 style="margin:0 0 0.5rem;font-size:1.15rem;">Resultado — Julgadora Ternária (50.000 avaliações)</h2>
+      <table>
+        <tbody>
+          <tr><th>Avaliações executadas</th><td id="r-evals">-</td></tr>
+          <tr><th>Tempo total</th><td id="r-ms">-</td></tr>
+          <tr><th>Avaliações / segundo</th><td id="r-eps" style="font-weight:700;color:var(--ok);">-</td></tr>
+          <tr><th>Microssegundos / avaliação</th><td id="r-us">-</td></tr>
+          <tr><th>Checksum (prova de cálculo)</th><td id="r-chk"><code>-</code></td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="card" id="card-sim" style="display:none">
+      <h2 style="margin:0 0 0.5rem;font-size:1.15rem;">Resultado — Simulador Completo (IA ternária ligada)</h2>
+      <table>
+        <tbody>
+          <tr><th>Partidas simuladas</th><td id="s-n">-</td></tr>
+          <tr><th>Colocações únicas 1..8</th><td id="s-valid">-</td></tr>
+          <tr><th>Média de rodadas</th><td id="s-rounds">-</td></tr>
+          <tr><th>Tempo total</th><td id="s-ms">-</td></tr>
+          <tr><th>Velocidade (partidas / minuto)</th><td id="s-ppm" style="font-weight:700;color:var(--ok);">-</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="footer">
+      Código-fonte: <a href="https://github.com/kbelludoo/simulador-tft-nim" target="_blank" rel="noopener">kbelludoo/simulador-tft-nim</a>.
+      Caminho <strong>Nim → JavaScript</strong> usado (Emscripten/WASM não estava instalado na máquina de build).
+      Sem chave de API e sem dados sensíveis.
+    </div>
+  </div>
+
+  <script src="bench_web.js"></script>
+  <script>
+    const statusEl = document.getElementById("status");
+    const btnJudge = document.getElementById("btn-judge");
+    const btnSim = document.getElementById("btn-sim");
+    const pathEl = document.getElementById("m-path");
+
+    let backend = null;
+
+    function loadScript(src) {
+      return new Promise((resolve, reject) => {
+        const s = document.createElement("script");
+        s.src = src;
+        s.onload = () => resolve();
+        s.onerror = () => reject(new Error("Falha ao carregar " + src));
+        document.head.appendChild(s);
+      });
+    }
+
+    async function boot() {
+      try {
+        const resp = await fetch("pesos/pesos_ternario_512.bin");
+        if (!resp.ok) throw new Error("HTTP " + resp.status);
+        const buf = new Uint8Array(await resp.arrayBuffer());
+        const nlIdx = buf.indexOf(10);
+        if (nlIdx <= 0) throw new Error("Cabeçalho JSON ausente");
+        const headerStr = new TextDecoder("utf-8").decode(buf.subarray(0, nlIdx));
+        const binBytes = buf.subarray(nlIdx + 1);
+
+        let info = null;
+        try {
+          await loadScript("bench_wasm.js");
+          if (typeof createTftWasm === "function") {
+            const mod = await createTftWasm();
+            const hLen = mod.lengthBytesUTF8(headerStr) + 1;
+            const hPtr = mod._malloc(hLen);
+            mod.stringToUTF8(headerStr, hPtr, hLen);
+            const bPtr = mod._malloc(binBytes.length);
+            mod.HEAPU8.set(binBytes, bPtr);
+            const resPtr = mod._wasm_init_weights(hPtr, bPtr, binBytes.length, buf.length);
+            info = JSON.parse(mod.UTF8ToString(resPtr));
+            mod._free(hPtr);
+            mod._free(bPtr);
+            if (!info.ok) throw new Error(info.erro || "WASM init falhou");
+            backend = {
+              name: "Nim → WASM (-msimd128)",
+              benchJudge: (n) => JSON.parse(mod.UTF8ToString(mod._wasm_bench_judge(n))),
+              benchSim: (n, seed) => JSON.parse(mod.UTF8ToString(mod._wasm_bench_sim(n, seed)))
+            };
+          }
+        } catch (_wasmErr) {
+          backend = null;
+        }
+
+        if (!backend) {
+          info = JSON.parse(tftInitWeights(headerStr, binBytes, buf.length));
+          if (!info.ok) throw new Error("Falha ao inicializar pesos (JS)");
+          backend = {
+            name: "Nim → JavaScript",
+            benchJudge: (n) => JSON.parse(tftBenchJudge(n)),
+            benchSim: (n, seed) => JSON.parse(tftBenchSim(n, seed))
+          };
+        }
+
+        pathEl.textContent = backend.name;
+        document.getElementById("m-arch").textContent = info.entrada + "×" + info.oculto;
+        document.getElementById("m-size").textContent = (info.bytes / 1024).toFixed(1) + " KB";
+        document.getElementById("m-vocab").textContent = info.vocab + " features";
+        statusEl.textContent = "Pesos carregados e desempacotados. Pronto para medir.";
+        statusEl.className = "ok";
+        btnJudge.disabled = false;
+        btnSim.disabled = false;
+      } catch (err) {
+        statusEl.textContent = "Erro ao carregar pesos: " + err.message;
+        statusEl.className = "warn";
+      }
+    }
+
+    btnJudge.addEventListener("click", () => {
+      btnJudge.disabled = true;
+      btnSim.disabled = true;
+      statusEl.textContent = "Executando 50.000 avaliações…";
+      statusEl.className = "";
+      setTimeout(() => {
+        const r = backend.benchJudge(50000);
+        document.getElementById("card-judge").style.display = "block";
+        document.getElementById("r-evals").textContent = r.avaliacoes.toLocaleString("pt-BR");
+        document.getElementById("r-ms").textContent = r.tempoMs.toFixed(2) + " ms";
+        document.getElementById("r-eps").textContent = Math.round(r.avalPorSeg).toLocaleString("pt-BR") + " / s";
+        document.getElementById("r-us").textContent = r.usPorAval.toFixed(2) + " µs";
+        document.getElementById("r-chk").innerHTML = "<code>" + r.checksum.toFixed(4) + "</code>";
+        statusEl.textContent = "Medição da julgadora concluída (" + backend.name + ").";
+        statusEl.className = "ok";
+        btnJudge.disabled = false;
+        btnSim.disabled = false;
+      }, 20);
+    });
+
+    btnSim.addEventListener("click", () => {
+      btnJudge.disabled = true;
+      btnSim.disabled = true;
+      statusEl.textContent = "Simulando 25 partidas completas com a julgadora ternária…";
+      statusEl.className = "";
+      setTimeout(() => {
+        const s = backend.benchSim(25, 123456789);
+        document.getElementById("card-sim").style.display = "block";
+        document.getElementById("s-n").textContent = s.partidas;
+        document.getElementById("s-valid").textContent = s.validas + "/" + s.partidas;
+        document.getElementById("s-rounds").textContent = s.mediaRodadas.toFixed(2);
+        document.getElementById("s-ms").textContent = s.tempoMs.toFixed(1) + " ms";
+        document.getElementById("s-ppm").textContent = Math.round(s.partidasPorMin).toLocaleString("pt-BR") + " / min";
+        statusEl.textContent = "Medição do simulador concluída (" + backend.name + ").";
+        statusEl.className = "ok";
+        btnJudge.disabled = false;
+        btnSim.disabled = false;
+      }, 20);
+    });
+
+    boot();
+  </script>
+</body>
+</html>
