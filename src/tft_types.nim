@@ -15,8 +15,8 @@ const
   XpCost* = 4
   XpAmount* = 4
   RerollCost* = 2
-  NumUnits* = 60
-  NumTraits* = 12
+  NumUnits* = 94
+  NumTraits* = 49
   NumComponents* = 8
 
   PoolByCost*: array[1..5, int] = [30, 25, 18, 10, 10]
@@ -136,51 +136,7 @@ type
     gameLength*: float64
     players*: array[NumPlayers, PlayerResult]
 
-const
-  TraitCatalog*: array[NumTraits, TraitDef] = [
-    TraitDef(id: 0,  name: "TFT_Sim_Guardian",   breakpoints: [2, 4, 6], bpCount: 3),
-    TraitDef(id: 1,  name: "TFT_Sim_Striker",    breakpoints: [2, 4, 6], bpCount: 3),
-    TraitDef(id: 2,  name: "TFT_Sim_Mage",       breakpoints: [2, 4, 6], bpCount: 3),
-    TraitDef(id: 3,  name: "TFT_Sim_Bruiser",    breakpoints: [2, 4, 6], bpCount: 3),
-    TraitDef(id: 4,  name: "TFT_Sim_Ranger",     breakpoints: [2, 4, 6], bpCount: 3),
-    TraitDef(id: 5,  name: "TFT_Sim_Assassin",   breakpoints: [2, 4, 6], bpCount: 3),
-    TraitDef(id: 6,  name: "TFT_Sim_Solar",      breakpoints: [2, 3, 5], bpCount: 3),
-    TraitDef(id: 7,  name: "TFT_Sim_Lunar",      breakpoints: [2, 3, 5], bpCount: 3),
-    TraitDef(id: 8,  name: "TFT_Sim_Iron",       breakpoints: [2, 4, 6], bpCount: 3),
-    TraitDef(id: 9,  name: "TFT_Sim_Storm",      breakpoints: [2, 3, 5], bpCount: 3),
-    TraitDef(id: 10, name: "TFT_Sim_Wild",       breakpoints: [2, 4, 6], bpCount: 3),
-    TraitDef(id: 11, name: "TFT_Sim_Chrono",     breakpoints: [2, 4, 6], bpCount: 3)
-  ]
-
-proc buildUnitCatalog(): array[NumUnits, UnitDef] =
-  # 13 custo 1, 13 custo 2, 13 custo 3, 12 custo 4, 9 custo 5 = 60 unidades
-  const counts: array[1..5, int] = [13, 13, 13, 12, 9]
-  var idx = 0
-  for cost in 1..5:
-    for j in 0..<counts[cost]:
-      let t0 = (idx) mod 6            # classe (0..5)
-      let t1 = 6 + ((idx div 2) mod 6) # origem (6..11)
-      result[idx] = UnitDef(
-        id: idx,
-        characterId: "TFT_Sim_C" & $cost & "_U" & $idx,
-        cost: cost,
-        traits: [t0, t1]
-      )
-      inc idx
-
-const
-  UnitCatalog*: array[NumUnits, UnitDef] = buildUnitCatalog()
-
-proc buildCostIndices(): array[1..5, array[2, int]] =
-  # [inicio, quantidade] de cada custo em UnitCatalog (contiguo)
-  result[1] = [0, 13]
-  result[2] = [13, 13]
-  result[3] = [26, 13]
-  result[4] = [39, 12]
-  result[5] = [51, 9]
-
-const
-  CostRange*: array[1..5, array[2, int]] = buildCostIndices()
+include tft_catalog_real
 
 proc copiesForStar*(star: int): int {.inline.} =
   case star

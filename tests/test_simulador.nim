@@ -1,6 +1,6 @@
 ## Suite de testes das regras do simulador offline de TFT.
 
-import std/[unittest, json, os]
+import std/[unittest, json, os, tables]
 import ../src/[tft_rng, tft_types, tft_judge, tft_ternary, tft_engine, tft_export, tft_mbvm_store]
 
 proc placementsAreUnique(res: MatchResult): bool =
@@ -170,6 +170,39 @@ suite "Regras de TFT":
 
     let res = simulateMatch(777'u64, 1, forcaTernaria)
     check placementsAreUnique(res)
+
+  test "Catalogo real: unidades e traits casam com vocabulario e alteram forca":
+    ativarJulgadoraTernaria("pesos/pesos_ternario_512.bin")
+    var matchedUnits = 0
+    for u in 0..<NumUnits:
+      if gTernaryModel.vocab.hasKey("U:" & UnitCatalog[u].characterId & ":1") or
+         gTernaryModel.vocab.hasKey("U:" & UnitCatalog[u].characterId & ":2"):
+        inc matchedUnits
+    var matchedTraits = 0
+    for t in 0..<NumTraits:
+      if gTernaryModel.vocab.hasKey("TQ:" & TraitCatalog[t].name):
+        inc matchedTraits
+    check matchedUnits >= 80
+    check matchedTraits >= 40
+
+    # Dois tabuleiros identicos mudando apenas 1 unidade -> forca diferente
+    let bA = Board(
+      level: 8,
+      units: @[
+        UnitInstance(unitId: CostRange[1][0], star: 2, components: [-1, -1, -1], compCount: 0),
+        UnitInstance(unitId: CostRange[4][0], star: 2, components: [-1, -1, -1], compCount: 0)
+      ]
+    )
+    let bB = Board(
+      level: 8,
+      units: @[
+        UnitInstance(unitId: CostRange[1][0], star: 2, components: [-1, -1, -1], compCount: 0),
+        UnitInstance(unitId: CostRange[5][0], star: 2, components: [-1, -1, -1], compCount: 0)
+      ]
+    )
+    let fA = forcaTernaria(bA)
+    let fB = forcaTernaria(bB)
+    check fA != fB
 
   test "MBVM-DB: gravacao e leitura de 10 partidas em .mbvm8k2":
     createDir("trabalho")

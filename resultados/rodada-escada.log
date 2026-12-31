@@ -1,0 +1,24 @@
+Dataset: 475 partidas ranked, 3800 tabuleiros (puladas: 0)
+Split: 323 partidas de treino, 57 de validação, 95 de teste (2660 pares)
+Dimensão da entrada: 556 características
+Baseline simples (estrelas + itens + nível): pares 85.4%, AUC top4 0.916, erro médio de colocação 0.83
+Oculto 512 (melhor época 6 de até 30, validação 86.8%, treino 18.7s):
+  ternária: pares 86.4%, AUC top4 0.916, erro colocação 0.86, perda treino 0.204
+  pesos: 88 KB no arquivo (teórico 1,58 bit/peso: 55 KB), julgamento 0.135 ms/tabuleiro
+  salvo em ./pesos_ternario_512.bin
+Oculto 1024 (melhor época 1 de até 30, validação 86.2%, treino 28.7s):
+  ternária: pares 84.8%, AUC top4 0.891, erro colocação 0.93, perda treino 0.261
+  pesos: 164 KB no arquivo (teórico 1,58 bit/peso: 110 KB), julgamento 0.389 ms/tabuleiro
+  salvo em ./pesos_ternario_1024.bin
+Oculto 2048 (melhor época 2 de até 30, validação 86.5%, treino 112.9s):
+  ternária: pares 86.0%, AUC top4 0.909, erro colocação 0.88, perda treino 0.237
+  pesos: 316 KB no arquivo (teórico 1,58 bit/peso: 220 KB), julgamento 1.297 ms/tabuleiro
+  salvo em ./pesos_ternario_2048.bin
+Oculto 4096 (melhor época 4 de até 30, validação 86.3%, treino 442.4s):
+  ternária: pares 85.1%, AUC top4 0.910, erro colocação 0.92, perda treino 0.212
+  pesos: 620 KB no arquivo (teórico 1,58 bit/peso: 441 KB), julgamento 4.475 ms/tabuleiro
+  salvo em ./pesos_ternario_4096.bin
+Oculto 8192 (melhor época 9 de até 30, validação 86.2%, treino 1154.5s):
+  ternária: pares 86.2%, AUC top4 0.925, erro colocação 0.86, perda treino 0.238
+  pesos: 1228 KB no arquivo (teórico 1,58 bit/peso: 882 KB), julgamento 11.674 ms/tabuleiro
+  salvo em ./pesos_ternario_8192.bin
