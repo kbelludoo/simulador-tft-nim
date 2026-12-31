@@ -3,9 +3,11 @@ env
 *.env
 *.key
 *.pem
+kaggle.json
 
 # Binarios e cache de build
 simulador_tft.exe
+kaggle_runner.exe
 tests/*.exe
 nimcache/
 

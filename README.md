@@ -38,3 +38,26 @@ nim c -r -d:release --mm:orc tests/test_simulador.nim
 
 ## Status dos pesos
 Ainda não há pesos treinados neste repositório; a versão atual usa `forcaRegraFixa` em `src/tft_judge.nim`.
+
+## Conector Kaggle em Nim (`kaggle_runner.nim`)
+Lê as credenciais locais de `~/.kaggle/kaggle.json` (sem gravar nem exibir a chave).
+
+```powershell
+# Compilar
+nim c -d:release --mm:orc -o:kaggle_runner.exe kaggle_runner.nim
+
+# Listar kernels da conta
+.\kaggle_runner.exe --cmd:listar
+
+# Gerar kaggle_job/ (kernel-metadata.json + treinar_julgadora.py)
+.\kaggle_runner.exe --cmd:preparar
+
+# Enviar para rodar na GPU do Kaggle
+.\kaggle_runner.exe --cmd:push
+
+# Consultar status
+.\kaggle_runner.exe --cmd:status
+
+# Baixar pesos gerados para pesos/
+.\kaggle_runner.exe --cmd:baixar
+```
