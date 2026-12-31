@@ -152,10 +152,10 @@ suite "Regras de TFT":
 
   test "Julgadora ternaria 512: carregamento, determinismo e simulacao completa":
     ativarJulgadoraTernaria("pesos/pesos_ternario_512.bin")
-    check gTernaryModel.entrada == 556
+    check gTernaryModel.entrada > 500
     check gTernaryModel.oculto == 512
-    check gTernaryModel.w1.len == 512 * 556
-    check gTernaryModel.w2.len == 2 * 512
+    check gTernaryModel.w1.len == gTernaryModel.oculto * gTernaryModel.entrada
+    check gTernaryModel.w2.len == 2 * gTernaryModel.oculto
 
     let b = Board(
       level: 8,

@@ -376,8 +376,7 @@
       "name": "DA_TrueDamage19",
       "breakpoints": [
         3,
-        5,
-        3
+        5
       ]
     },
     {
@@ -410,8 +409,8 @@
       "character_id": "DA_Elise19",
       "cost": 1,
       "traits": [
-        12,
-        20
+        20,
+        12
       ]
     },
     {
@@ -428,8 +427,8 @@
       "character_id": "DA_Katarina19",
       "cost": 1,
       "traits": [
-        28,
-        47
+        47,
+        28
       ]
     },
     {
@@ -446,8 +445,8 @@
       "character_id": "DA_Kennen19",
       "cost": 1,
       "traits": [
-        5,
-        45
+        45,
+        5
       ]
     },
     {
@@ -455,8 +454,8 @@
       "character_id": "DA_Kobuko19",
       "cost": 1,
       "traits": [
-        12,
-        14
+        14,
+        12
       ]
     },
     {
@@ -464,8 +463,8 @@
       "character_id": "DA_Lillia19",
       "cost": 1,
       "traits": [
-        5,
-        24
+        24,
+        5
       ]
     },
     {
@@ -473,8 +472,8 @@
       "character_id": "DA_Neeko19",
       "cost": 1,
       "traits": [
-        11,
-        24
+        24,
+        11
       ]
     },
     {
@@ -482,8 +481,8 @@
       "character_id": "DA_Olaf19",
       "cost": 1,
       "traits": [
-        8,
-        23
+        32,
+        8
       ]
     },
     {
@@ -491,8 +490,8 @@
       "character_id": "DA_Sett19",
       "cost": 1,
       "traits": [
-        12,
-        16
+        16,
+        12
       ]
     },
     {
@@ -500,8 +499,8 @@
       "character_id": "DA_Taric19",
       "cost": 1,
       "traits": [
-        23,
-        31
+        31,
+        23
       ]
     },
     {
@@ -527,8 +526,8 @@
       "character_id": "DA_Ziggs19",
       "cost": 1,
       "traits": [
-        3,
-        14
+        14,
+        3
       ]
     },
     {
@@ -536,8 +535,8 @@
       "character_id": "DA_Zoe19",
       "cost": 1,
       "traits": [
-        3,
-        31
+        31,
+        3
       ]
     },
     {
@@ -545,8 +544,8 @@
       "character_id": "DA_Annie19",
       "cost": 2,
       "traits": [
-        3,
-        23
+        20,
+        3
       ]
     },
     {
@@ -554,8 +553,8 @@
       "character_id": "DA_Ashe19",
       "cost": 2,
       "traits": [
-        23,
-        31
+        31,
+        42
       ]
     },
     {
@@ -572,8 +571,8 @@
       "character_id": "DA_Ezreal19",
       "cost": 2,
       "traits": [
-        11,
-        16
+        16,
+        11
       ]
     },
     {
@@ -581,8 +580,8 @@
       "character_id": "DA_Gragas19",
       "cost": 2,
       "traits": [
-        23,
-        24
+        24,
+        23
       ]
     },
     {
@@ -590,8 +589,8 @@
       "character_id": "DA_Illaoi19",
       "cost": 2,
       "traits": [
-        12,
-        19
+        19,
+        12
       ]
     },
     {
@@ -599,8 +598,8 @@
       "character_id": "DA_Jax19",
       "cost": 2,
       "traits": [
-        5,
-        10
+        10,
+        5
       ]
     },
     {
@@ -608,8 +607,8 @@
       "character_id": "DA_Karthus19",
       "cost": 2,
       "traits": [
-        3,
-        32
+        32,
+        3
       ]
     },
     {
@@ -617,8 +616,8 @@
       "character_id": "DA_Lucian19",
       "cost": 2,
       "traits": [
-        18,
-        11
+        22,
+        18
       ]
     },
     {
@@ -626,8 +625,8 @@
       "character_id": "DA_Lulu19",
       "cost": 2,
       "traits": [
-        6,
-        14
+        14,
+        6
       ]
     },
     {
@@ -644,8 +643,8 @@
       "character_id": "DA_Nasus19",
       "cost": 2,
       "traits": [
-        5,
-        47
+        47,
+        5
       ]
     },
     {
@@ -653,8 +652,8 @@
       "character_id": "DA_Qiyana19",
       "cost": 2,
       "traits": [
-        36,
-        45
+        45,
+        36
       ]
     },
     {
@@ -662,8 +661,8 @@
       "character_id": "DA_RenataGlasc19",
       "cost": 2,
       "traits": [
-        6,
-        47
+        47,
+        6
       ]
     },
     {
@@ -671,8 +670,8 @@
       "character_id": "DA_Renekton19",
       "cost": 2,
       "traits": [
-        12,
-        31
+        31,
+        12
       ]
     },
     {
@@ -680,8 +679,8 @@
       "character_id": "DA_Samira19",
       "cost": 2,
       "traits": [
-        36,
-        44
+        47,
+        36
       ]
     },
     {
@@ -689,8 +688,8 @@
       "character_id": "DA_Seraphine19_Indie",
       "cost": 2,
       "traits": [
-        5,
-        24
+        38,
+        38
       ]
     },
     {
@@ -698,8 +697,8 @@
       "character_id": "DA_Tristana19",
       "cost": 2,
       "traits": [
-        18,
-        14
+        14,
+        18
       ]
     },
     {
@@ -708,7 +707,7 @@
       "cost": 3,
       "traits": [
         2,
-        23
+        2
       ]
     },
     {
@@ -716,8 +715,8 @@
       "character_id": "DA_Bard19",
       "cost": 3,
       "traits": [
-        42,
-        22
+        22,
+        42
       ]
     },
     {
@@ -725,8 +724,8 @@
       "character_id": "DA_Braum19",
       "cost": 3,
       "traits": [
-        23,
-        19
+        19,
+        23
       ]
     },
     {
@@ -752,8 +751,8 @@
       "character_id": "DA_Ekko19",
       "cost": 3,
       "traits": [
-        23,
-        33
+        45,
+        23
       ]
     },
     {
@@ -761,8 +760,8 @@
       "character_id": "DA_Evelynn19",
       "cost": 3,
       "traits": [
-        36,
-        24
+        24,
+        36
       ]
     },
     {
@@ -770,8 +769,8 @@
       "character_id": "DA_Galio19",
       "cost": 3,
       "traits": [
-        12,
-        22
+        22,
+        12
       ]
     },
     {
@@ -779,8 +778,8 @@
       "character_id": "DA_KSante19",
       "cost": 3,
       "traits": [
-        5,
-        16
+        16,
+        5
       ]
     },
     {
@@ -806,8 +805,8 @@
       "character_id": "DA_Senna19",
       "cost": 3,
       "traits": [
-        18,
-        45
+        45,
+        18
       ]
     },
     {
@@ -815,8 +814,8 @@
       "character_id": "DA_Swain19",
       "cost": 3,
       "traits": [
-        3,
-        12
+        8,
+        3
       ]
     },
     {
@@ -824,8 +823,8 @@
       "character_id": "DA_Syndra19",
       "cost": 3,
       "traits": [
-        6,
-        31
+        31,
+        6
       ]
     },
     {
@@ -833,8 +832,8 @@
       "character_id": "DA_Tibbers19",
       "cost": 3,
       "traits": [
-        5,
-        20
+        20,
+        5
       ]
     },
     {
@@ -842,8 +841,8 @@
       "character_id": "DA_Viego19",
       "cost": 3,
       "traits": [
-        6,
-        28
+        32,
+        6
       ]
     },
     {
@@ -851,8 +850,8 @@
       "character_id": "DA_19_Ahri",
       "cost": 4,
       "traits": [
-        6,
-        24
+        24,
+        6
       ]
     },
     {
@@ -861,7 +860,7 @@
       "cost": 4,
       "traits": [
         1,
-        42
+        1
       ]
     },
     {
@@ -878,8 +877,8 @@
       "character_id": "DA_Aurora19",
       "cost": 4,
       "traits": [
-        36,
-        20
+        20,
+        36
       ]
     },
     {
@@ -896,8 +895,8 @@
       "character_id": "DA_Graves19",
       "cost": 4,
       "traits": [
-        36,
-        31
+        31,
+        36
       ]
     },
     {
@@ -905,8 +904,8 @@
       "character_id": "DA_Jhin19",
       "cost": 4,
       "traits": [
-        11,
-        47
+        47,
+        11
       ]
     },
     {
@@ -914,8 +913,8 @@
       "character_id": "DA_Jinx19",
       "cost": 4,
       "traits": [
-        18,
-        20
+        20,
+        18
       ]
     },
     {
@@ -932,8 +931,8 @@
       "character_id": "DA_Leona19",
       "cost": 4,
       "traits": [
-        5,
-        24
+        24,
+        5
       ]
     },
     {
@@ -950,8 +949,8 @@
       "character_id": "DA_Mel19",
       "cost": 4,
       "traits": [
-        3,
-        37
+        37,
+        3
       ]
     },
     {
@@ -959,8 +958,8 @@
       "character_id": "DA_Shyvana19",
       "cost": 4,
       "traits": [
-        12,
-        20
+        20,
+        12
       ]
     },
     {
@@ -968,8 +967,8 @@
       "character_id": "DA_Thresh19",
       "cost": 4,
       "traits": [
-        12,
-        47
+        47,
+        12
       ]
     },
     {
@@ -987,7 +986,7 @@
       "cost": 4,
       "traits": [
         17,
-        18
+        17
       ]
     },
     {
@@ -995,8 +994,8 @@
       "character_id": "DA_Xayah19",
       "cost": 4,
       "traits": [
-        18,
-        17
+        17,
+        18
       ]
     },
     {
@@ -1004,8 +1003,8 @@
       "character_id": "DA_Yasuo19",
       "cost": 4,
       "traits": [
-        28,
-        45
+        45,
+        28
       ]
     },
     {
@@ -1022,8 +1021,8 @@
       "character_id": "DA_Yorick19",
       "cost": 4,
       "traits": [
-        23,
-        32
+        32,
+        23
       ]
     },
     {
@@ -1031,8 +1030,8 @@
       "character_id": "DA_Yuumi19",
       "cost": 4,
       "traits": [
-        11,
-        19
+        19,
+        11
       ]
     },
     {
@@ -1040,8 +1039,8 @@
       "character_id": "DA_Zac19",
       "cost": 4,
       "traits": [
-        23,
-        31
+        31,
+        23
       ]
     },
     {
@@ -1049,7 +1048,7 @@
       "character_id": "DA_AkaliKDA19",
       "cost": 5,
       "traits": [
-        5,
+        24,
         24
       ]
     },
@@ -1058,8 +1057,8 @@
       "character_id": "DA_Akali_TrueDamage19",
       "cost": 5,
       "traits": [
-        0,
-        45
+        45,
+        0
       ]
     },
     {
@@ -1068,7 +1067,7 @@
       "cost": 5,
       "traits": [
         16,
-        5
+        16
       ]
     },
     {
@@ -1077,7 +1076,7 @@
       "cost": 5,
       "traits": [
         4,
-        16
+        4
       ]
     },
     {
@@ -1094,8 +1093,8 @@
       "character_id": "DA_Gwen19",
       "cost": 5,
       "traits": [
-        15,
-        12
+        20,
+        15
       ]
     },
     {
@@ -1112,7 +1111,7 @@
       "character_id": "DA_LeeSin19",
       "cost": 5,
       "traits": [
-        18,
+        17,
         17
       ]
     },
@@ -1130,8 +1129,8 @@
       "character_id": "DA_Mordekaiser19",
       "cost": 5,
       "traits": [
-        8,
-        23
+        32,
+        32
       ]
     },
     {
@@ -1157,8 +1156,8 @@
       "character_id": "DA_Pyke19",
       "cost": 5,
       "traits": [
-        36,
-        8
+        8,
+        36
       ]
     },
     {
@@ -1175,8 +1174,8 @@
       "character_id": "DA_Rell19",
       "cost": 5,
       "traits": [
-        35,
-        37
+        37,
+        35
       ]
     },
     {
@@ -1184,8 +1183,8 @@
       "character_id": "DA_Smeech19",
       "cost": 5,
       "traits": [
-        28,
-        22
+        22,
+        28
       ]
     },
     {
@@ -1202,8 +1201,8 @@
       "character_id": "DA_Taliyah19",
       "cost": 5,
       "traits": [
-        11,
-        31
+        31,
+        11
       ]
     },
     {
@@ -1211,8 +1210,8 @@
       "character_id": "DA_Teemo19",
       "cost": 5,
       "traits": [
-        43,
-        12
+        14,
+        43
       ]
     },
     {
@@ -1238,8 +1237,8 @@
       "character_id": "DA_Vladimir19",
       "cost": 5,
       "traits": [
-        3,
-        47
+        47,
+        3
       ]
     },
     {

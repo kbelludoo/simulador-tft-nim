@@ -44,6 +44,7 @@ proc embaralhar[T](r: var Rng, s: var seq[T]) =
 type
   Codificado = object
     placement: int
+    nivel: int
     idx: seq[int]
     val: seq[float32]
     baseline: float64
@@ -54,7 +55,7 @@ proc codificar(tabuleiros: seq[Tabuleiro],
                vocab: Table[string, int]): Table[string, Lobby] =
   var porPartida = initTable[string, seq[Codificado]]()
   for t in tabuleiros:
-    var c = Codificado(placement: t.placement,
+    var c = Codificado(placement: t.placement, nivel: t.nivel,
       baseline: t.somaEstrelas.float64 + 0.5 * t.totalItens.float64 +
                 t.nivel.float64)
     for i, nome in t.nomes:
@@ -148,6 +149,8 @@ proc sigmoide(x: float64): float64 = 1.0 / (1.0 + exp(-x))
 
 type Metricas = object
   paresAcerto: float64
+  paresMesmoNivel: float64
+  nParesMesmoNivel: int
   aucTop4: float64
   maeColocacao: float64
 
@@ -286,6 +289,7 @@ proc treinar(r: var Rede, lobbies, validacao: seq[Lobby], epocas: int,
 proc avaliar(forcas: seq[array[8, float64]],
              lobbies: seq[Lobby]): Metricas =
   var acertos, pares = 0.0
+  var acertosNivel, paresNivel = 0.0
   var erroColocacao = 0.0
   var nBoards = 0
   var positivos, negativos: seq[float64] = @[]
@@ -304,9 +308,16 @@ proc avaliar(forcas: seq[array[8, float64]],
       for b in 0 .. 7:
         if lobby[a].placement < lobby[b].placement:
           pares += 1.0
-          if forcas[li][a] > forcas[li][b]: acertos += 1.0
-          elif forcas[li][a] == forcas[li][b]: acertos += 0.5
+          let acertou = if forcas[li][a] > forcas[li][b]: 1.0
+                        elif forcas[li][a] == forcas[li][b]: 0.5
+                        else: 0.0
+          acertos += acertou
+          if lobby[a].nivel == lobby[b].nivel:
+            paresNivel += 1.0
+            acertosNivel += acertou
   result.paresAcerto = acertos / pares
+  result.paresMesmoNivel = if paresNivel > 0: acertosNivel / paresNivel else: 0.0
+  result.nParesMesmoNivel = int(paresNivel)
   result.maeColocacao = erroColocacao / nBoards.float64
   var vitorias = 0.0
   for p in positivos:
@@ -450,7 +461,9 @@ when isMainModule:
 
   let base = avaliar(forcasBaseline(lobbiesTeste), lobbiesTeste)
   echo &"Baseline simples (estrelas + itens + nível): " &
-       &"pares {base.paresAcerto * 100:.1f}%, AUC top4 {base.aucTop4:.3f}, " &
+       &"pares {base.paresAcerto * 100:.1f}%, " &
+       &"mesmo nível {base.paresMesmoNivel * 100:.1f}% ({base.nParesMesmoNivel} pares), " &
+       &"AUC top4 {base.aucTop4:.3f}, " &
        &"erro médio de colocação {base.maeColocacao:.2f}"
 
   createDir(dirSaida)
@@ -490,6 +503,7 @@ when isMainModule:
          &"{epocas}, validação {resultado.validacaoPares * 100:.1f}%, " &
          &"treino {segundosTreino:.1f}s):"
     echo &"  ternária: pares {mT.paresAcerto * 100:.1f}%, " &
+         &"mesmo nível {mT.paresMesmoNivel * 100:.1f}% ({mT.nParesMesmoNivel} pares), " &
          &"AUC top4 {aucT:.3f}, erro colocação {mT.maeColocacao:.2f}, " &
          &"perda treino {perdaT:.3f}"
     echo &"  pesos: {int(round(kbPesos))} KB no arquivo " &
