@@ -1,12 +1,12 @@
 ## Treino GPU (OpenCL em Nim puro) da julgadora ternaria de TFT na AMD RX 6600.
 ## Mesma matematica, split e formato de pesos (julgadora-ternaria-tft-v1) de treino/treinar.nim.
 
-import std/[algorithm, json, math, os, sets, strformat, strutils, tables, times]
+import std/[algorithm, json, math, os, sets, streams, strformat, strutils, tables, times]
 import ../src/gpu/opencl_wrapper
 import extrator
 
 const
-  BatchLobbies = 32
+  BatchLobbies = 64
   BatchBoards = BatchLobbies * 8
   KernelPath = "kernels/tft_ternary_train.cl"
 
@@ -160,17 +160,20 @@ proc avaliar(forcas: seq[array[8, float64]], lobbies: seq[Lobby]): Metricas =
   var acertosNivel, paresNivel = 0.0
   var erroColocacao = 0.0
   var nBoards = 0
-  var positivos, negativos: seq[float64] = @[]
+  var scores = newSeqOfCap[tuple[score: float64, pos: bool]](lobbies.len * 8)
+  var nPos = 0
+  var nNeg = 0
   for li, lobby in lobbies:
-    var ordem = @[0, 1, 2, 3, 4, 5, 6, 7]
+    var ordem = [0, 1, 2, 3, 4, 5, 6, 7]
     ordem.sort(proc(a, b: int): int = cmp(forcas[li][b], forcas[li][a]))
     var prevista: array[8, int]
     for pos, b in ordem: prevista[b] = pos + 1
     for b in 0..7:
       erroColocacao += abs(prevista[b] - lobby[b].placement).float64
       inc nBoards
-      if lobby[b].placement <= 4: positivos.add forcas[li][b]
-      else: negativos.add forcas[li][b]
+      let isPos = lobby[b].placement <= 4
+      scores.add((forcas[li][b], isPos))
+      if isPos: inc nPos else: inc nNeg
     for a in 0..7:
       for b in 0..7:
         if lobby[a].placement < lobby[b].placement:
@@ -186,12 +189,27 @@ proc avaliar(forcas: seq[array[8, float64]], lobbies: seq[Lobby]): Metricas =
   result.paresMesmoNivel = if paresNivel > 0: acertosNivel / paresNivel else: 0.0
   result.nParesMesmoNivel = int(paresNivel)
   result.maeColocacao = erroColocacao / nBoards.float64
-  var vitorias = 0.0
-  for p in positivos:
-    for n in negativos:
-      if p > n: vitorias += 1.0
-      elif p == n: vitorias += 0.5
-  result.aucTop4 = vitorias / (positivos.len * negativos.len).float64
+
+  # AUC O(N log N) via Mann-Whitney U com tratamento exato de empates
+  scores.sort(proc(a, b: tuple[score: float64, pos: bool]): int = cmp(a.score, b.score))
+  var rankSumPos = 0.0
+  var i = 0
+  while i < scores.len:
+    var j = i + 1
+    while j < scores.len and scores[j].score == scores[i].score:
+      inc j
+    let avgRank = 0.5 * (float64(i + 1) + float64(j))
+    for k in i..<j:
+      if scores[k].pos:
+        rankSumPos += avgRank
+    i = j
+  let u = rankSumPos - float64(nPos) * float64(nPos + 1) * 0.5
+  result.aucTop4 = if nPos > 0 and nNeg > 0: u / (float64(nPos) * float64(nNeg)) else: 0.5
+
+proc fastTanhEval(x: float32): float32 {.inline.} =
+  let xc = if x < -3.0'f32: -3.0'f32 elif x > 3.0'f32: 3.0'f32 else: x
+  let x2 = xc * xc
+  xc * (27.0'f32 + x2) / (27.0'f32 + 9.0'f32 * x2)
 
 proc forcasRedeCpu(d, h: int, w1, b1, w2: seq[float32], b2: array[2, float32],
                    lobbies: seq[Lobby], cabeca: int): seq[array[8, float64]] =
@@ -203,20 +221,26 @@ proc forcasRedeCpu(d, h: int, w1, b1, w2: seq[float32], b2: array[2, float32],
     quantizarLinhaCpu(w1, linha * d, d, w1Ef, esc1[linha])
   for s in 0..1:
     quantizarLinhaCpu(w2, s * h, h, w2Ef, esc2[s])
-  var oculto = newSeq[float32](h)
+  # Transpoe w1Ef [h * d] -> w1T [d * h] para varredura esparsa contigua e sem branches
+  var w1T = newSeq[float32](d * h)
+  for linha in 0..<h:
+    let rb = linha * d
+    for col in 0..<d:
+      w1T[col * h + linha] = w1Ef[rb + col]
+  let w2Off = cabeca * h
+  var acc = newSeq[float32](h)
   result = newSeq[array[8, float64]](lobbies.len)
   for li, lobby in lobbies:
     for b in 0..7:
-      for linha in 0..<h:
-        var soma = b1[linha]
-        let base = linha * d
-        for k in 0..<lobby[b].idx.len:
-          soma += w1Ef[base + lobby[b].idx[k]] * lobby[b].val[k]
-        oculto[linha] = tanh(soma.float64).float32
+      copyMem(addr acc[0], unsafeAddr b1[0], h * 4)
+      for k in 0..<lobby[b].idx.len:
+        let v = lobby[b].val[k]
+        let base = lobby[b].idx[k] * h
+        for linha in 0..<h:
+          acc[linha] += w1T[base + linha] * v
       var soma2 = b2[cabeca]
-      let base2 = cabeca * h
       for linha in 0..<h:
-        soma2 += w2Ef[base2 + linha] * oculto[linha]
+        soma2 += w2Ef[w2Off + linha] * fastTanhEval(acc[linha])
       result[li][b] = soma2.float64
 
 proc forcasBaseline(lobbies: seq[Lobby]): seq[array[8, float64]] =
@@ -565,8 +589,119 @@ proc treinarGpu(g: var GpuCtx, d, h: int, lobbies, validacao: seq[Lobby],
     w2 = copiaW2
     b2 = copiaB2
 
+proc carregarCacheBin(cachePath: string): tuple[
+    vocab: Table[string, int],
+    d: int,
+    lobbiesTreinoReal, lobbiesVal, lobbiesTeste: seq[Lobby],
+    partidas, puladas: int] =
+  var fs = newFileStream(cachePath, fmRead)
+  if fs == nil:
+    quit("Erro ao abrir cache: " & cachePath)
+  defer: fs.close()
+
+  var magic = newString(8)
+  if fs.readData(addr magic[0], 8) != 8 or magic != "TFTCS1\0\0":
+    quit("Cache invalido (magic diferente): " & cachePath)
+
+  let nFeat = fs.readInt32().int
+  let nMatch = fs.readInt32().int
+  let puladas = fs.readInt32().int
+  var origVocab = newSeq[string](nFeat)
+  var isSet19Feat = newSeq[bool](nFeat)
+  var isUnitFeat = newSeq[bool](nFeat)
+  for i in 0..<nFeat:
+    let sl = fs.readInt32().int
+    var s = newString(sl)
+    if sl > 0: discard fs.readData(addr s[0], sl)
+    origVocab[i] = s
+    if s.startsWith("U:"):
+      isUnitFeat[i] = true
+      isSet19Feat[i] = s.startsWith("U:DA_") and ("19" in s)
+    else:
+      isSet19Feat[i] = true
+
+  var keptLobbies: seq[Lobby] = @[]
+  var usedFeat = newSeq[bool](nFeat)
+  var skippedOtherSet = 0
+  for mi in 0..<nMatch:
+    let ml = fs.readInt32().int
+    var mid = newString(ml)
+    if ml > 0: discard fs.readData(addr mid[0], ml)
+    var lob: Lobby
+    var validSet = true
+    for bi in 0..7:
+      let pl = fs.readInt32().int
+      let nv = fs.readInt32().int
+      let se = fs.readInt32().int
+      let ti = fs.readInt32().int
+      let fl = fs.readInt32().int
+      var idx32 = newSeq[int32](fl)
+      var val = newSeq[float32](fl)
+      if fl > 0:
+        discard fs.readData(addr idx32[0], fl * 4)
+        discard fs.readData(addr val[0], fl * 4)
+      var idx = newSeq[int](fl)
+      for k in 0..<fl:
+        let fi = idx32[k].int
+        idx[k] = fi
+        if isUnitFeat[fi] and not isSet19Feat[fi]:
+          validSet = false
+      lob[bi] = Codificado(
+        placement: pl,
+        nivel: nv,
+        idx: idx,
+        val: val,
+        baseline: se.float64 + 0.5 * ti.float64 + nv.float64
+      )
+    if validSet:
+      for bi in 0..7:
+        for fi in lob[bi].idx:
+          usedFeat[fi] = true
+      keptLobbies.add(lob)
+    else:
+      inc skippedOtherSet
+
+  # Compacta vocabulario para apenas features do set atual
+  var remap = newSeq[int](nFeat)
+  result.vocab = initTable[string, int]()
+  var newD = 0
+  for i in 0..<nFeat:
+    if usedFeat[i]:
+      remap[i] = newD
+      result.vocab[origVocab[i]] = newD
+      inc newD
+    else:
+      remap[i] = -1
+
+  for mi in 0..<keptLobbies.len:
+    for bi in 0..7:
+      for k in 0..<keptLobbies[mi][bi].idx.len:
+        keptLobbies[mi][bi].idx[k] = remap[keptLobbies[mi][bi].idx[k]]
+
+  result.d = newD
+  result.partidas = keptLobbies.len
+  result.puladas = puladas + skippedOtherSet
+  echo &"Filtro set atual (DA_*19): mantidas={keptLobbies.len}, outros_sets={skippedOtherSet}, features={newD}"
+
+  let nKept = keptLobbies.len
+  var order = newSeq[int](nKept)
+  for i in 0..<nKept: order[i] = i
+  var rngSplit = Rng(estado: 42)
+  rngSplit.embaralhar(order)
+  let nTeste = max(1, nKept div 5)
+  let nRem = nKept - nTeste
+  let nVal = max(1, nRem * 15 div 100)
+  for pos, mi in order:
+    if pos < nTeste:
+      result.lobbiesTeste.add(keptLobbies[mi])
+    elif pos < nTeste + nVal:
+      result.lobbiesVal.add(keptLobbies[mi])
+    else:
+      result.lobbiesTreinoReal.add(keptLobbies[mi])
+
 proc main() =
   var dirDataset = "../dataset/partidas"
+  var cachePath = ""
   var dirSaida = "."
   var epocas = 25
   var baseSeed: uint64 = 1234'u64
@@ -576,6 +711,7 @@ proc main() =
   while i <= paramCount():
     case paramStr(i)
     of "--dataset": inc i; dirDataset = paramStr(i)
+    of "--cache": inc i; cachePath = paramStr(i)
     of "--saida": inc i; dirSaida = paramStr(i)
     of "--epocas": inc i; epocas = parseInt(paramStr(i))
     of "--semente": inc i; baseSeed = parseBiggestUInt(paramStr(i))
@@ -585,64 +721,75 @@ proc main() =
       tamanhos = if paramStr(i) == "todos": @[512, 1024, 2048, 4096, 8192]
                  else: @[parseInt(paramStr(i))]
     else:
-      quit("Uso: treinar_gpu --dataset DIR --saida DIR --epocas N --oculto 512|1024|2048|4096|8192|todos [--semente S] [--ensemble K]")
+      quit("Uso: treinar_gpu [--dataset DIR | --cache ARQ.bin] --saida DIR --epocas N --oculto 512|1024|2048|4096|8192|todos [--semente S] [--ensemble K]")
     inc i
 
   var gpu = initGpu(KernelPath)
   defer: gpu.closeGpu()
   echo &"GPU OpenCL: {gpu.devName}"
 
-  let (tabuleiros, partidas, puladas) = extrair(dirDataset)
-  echo &"Dataset: {partidas} partidas ranked, {tabuleiros.len} tabuleiros (puladas: {puladas})"
-  if partidas < 20:
-    quit("Dataset pequeno demais.")
+  var vocab: Table[string, int]
+  var d = 0
+  var lobbiesTreinoReal, lobbiesVal, lobbiesTeste: seq[Lobby] = @[]
 
-  var ids: seq[string] = @[]
-  var vistos = initHashSet[string]()
-  for t in tabuleiros:
-    if t.matchId notin vistos:
-      vistos.incl t.matchId
-      ids.add t.matchId
-  ids.sort()
-  var rngSplit = Rng(estado: 42)
-  rngSplit.embaralhar(ids)
-  let nTeste = max(1, ids.len div 5)
-  let idsTeste = ids[0..<nTeste].toHashSet()
-  var treinoBruto, testeBruto: seq[Tabuleiro] = @[]
-  for t in tabuleiros:
-    if t.matchId in idsTeste: testeBruto.add t
-    else: treinoBruto.add t
+  if cachePath.len > 0:
+    let tLoad = epochTime()
+    let loaded = carregarCacheBin(cachePath)
+    vocab = loaded.vocab
+    d = loaded.d
+    lobbiesTreinoReal = loaded.lobbiesTreinoReal
+    lobbiesVal = loaded.lobbiesVal
+    lobbiesTeste = loaded.lobbiesTeste
+    echo &"Cache carregado em {epochTime() - tLoad:.2f}s: {loaded.partidas} partidas ranked (puladas: {loaded.puladas})"
+  else:
+    let (tabuleiros, partidas, puladas) = extrair(dirDataset)
+    echo &"Dataset: {partidas} partidas ranked, {tabuleiros.len} tabuleiros (puladas: {puladas})"
+    if partidas < 20:
+      quit("Dataset pequeno demais.")
+    var ids: seq[string] = @[]
+    var vistos = initHashSet[string]()
+    for t in tabuleiros:
+      if t.matchId notin vistos:
+        vistos.incl t.matchId
+        ids.add t.matchId
+    ids.sort()
+    var rngSplit = Rng(estado: 42)
+    rngSplit.embaralhar(ids)
+    let nTeste = max(1, ids.len div 5)
+    let idsTeste = ids[0..<nTeste].toHashSet()
+    var treinoBruto, testeBruto: seq[Tabuleiro] = @[]
+    for t in tabuleiros:
+      if t.matchId in idsTeste: testeBruto.add t
+      else: treinoBruto.add t
+    var nomesSet = initHashSet[string]()
+    for t in treinoBruto:
+      for nome in t.nomes: nomesSet.incl nome
+    var nomes = newSeq[string](nomesSet.len)
+    var pos = 0
+    for nome in nomesSet:
+      nomes[pos] = nome
+      inc pos
+    nomes.sort()
+    vocab = initTable[string, int]()
+    for idx, nome in nomes: vocab[nome] = idx
+    d = nomes.len
+    let treinoMapa = codificar(treinoBruto, vocab)
+    let testeMapa = codificar(testeBruto, vocab)
+    var lobbiesTreino: seq[Lobby] = @[]
+    for _, lobby in treinoMapa: lobbiesTreino.add lobby
+    for _, lobby in testeMapa: lobbiesTeste.add lobby
+    var rngVal = Rng(estado: 999)
+    var idxTreino = newSeq[int](lobbiesTreino.len)
+    for k in 0..<idxTreino.len: idxTreino[k] = k
+    rngVal.embaralhar(idxTreino)
+    let nVal = max(1, lobbiesTreino.len * 15 div 100)
+    for p, idx in idxTreino:
+      if p < nVal: lobbiesVal.add lobbiesTreino[idx]
+      else: lobbiesTreinoReal.add lobbiesTreino[idx]
 
-  var nomesSet = initHashSet[string]()
-  for t in treinoBruto:
-    for nome in t.nomes: nomesSet.incl nome
-  var nomes = newSeq[string](nomesSet.len)
-  var pos = 0
-  for nome in nomesSet:
-    nomes[pos] = nome
-    inc pos
-  nomes.sort()
-  var vocab = initTable[string, int]()
-  for idx, nome in nomes: vocab[nome] = idx
-  let d = nomes.len
-
-  let treinoMapa = codificar(treinoBruto, vocab)
-  let testeMapa = codificar(testeBruto, vocab)
-  var lobbiesTreino, lobbiesTeste: seq[Lobby] = @[]
-  for _, lobby in treinoMapa: lobbiesTreino.add lobby
-  for _, lobby in testeMapa: lobbiesTeste.add lobby
-
-  var rngVal = Rng(estado: 999)
-  var idxTreino = newSeq[int](lobbiesTreino.len)
-  for k in 0..<idxTreino.len: idxTreino[k] = k
-  rngVal.embaralhar(idxTreino)
-  let nVal = max(1, lobbiesTreino.len * 15 div 100)
-  var lobbiesVal, lobbiesTreinoReal: seq[Lobby] = @[]
-  for p, idx in idxTreino:
-    if p < nVal: lobbiesVal.add lobbiesTreino[idx]
-    else: lobbiesTreinoReal.add lobbiesTreino[idx]
-
-  echo &"Split: {lobbiesTreinoReal.len} treino, {lobbiesVal.len} validacao, {lobbiesTeste.len} teste ({lobbiesTeste.len * 28} pares)"
+  # Limita validacao por epoca a 2.000 lobbies (early stopping rapido e estavel)
+  let valEval = if lobbiesVal.len > 2000: lobbiesVal[0..<2000] else: lobbiesVal
+  echo &"Split: {lobbiesTreinoReal.len} treino, {lobbiesVal.len} validacao (eval epoca: {valEval.len}), {lobbiesTeste.len} teste ({lobbiesTeste.len * 28} pares)"
   echo &"Dimensao da entrada: {d} caracteristicas"
   let base = avaliar(forcasBaseline(lobbiesTeste), lobbiesTeste)
   echo &"Baseline simples: pares {base.paresAcerto * 100:.1f}%, mesmo nivel {base.paresMesmoNivel * 100:.1f}% ({base.nParesMesmoNivel} pares), AUC top4 {base.aucTop4:.3f}, MAE {base.maeColocacao:.2f}"
@@ -665,7 +812,7 @@ proc main() =
       for idx in 0..<w2.len: w2[idx] = (rngT.normal() * d2).float32
 
       let t0 = epochTime()
-      let res = treinarGpu(gpu, d, h, lobbiesTreinoReal, lobbiesVal, epocas, seedShuf, w1, b1, w2, b2)
+      let res = treinarGpu(gpu, d, h, lobbiesTreinoReal, valEval, epocas, seedShuf, w1, b1, w2, b2)
       let dt = epochTime() - t0
 
       let f0 = forcasRedeCpu(d, h, w1, b1, w2, b2, lobbiesTeste, 0)
