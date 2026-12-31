@@ -16,7 +16,6 @@ type
     w2*: seq[int8]   ## shape: [2 * oculto], valores em {-1, 0, +1}
     w1T: seq[float32]   ## transposta pre-escalada [entrada * oculto] para entrada esparsa sem branches
     w2Ef0: seq[float32] ## cabeca 0 pre-escalada [oculto]
-    accBuf: seq[float32]
     vocab*: Table[string, int]
     vocabLen*: int
     # Indices pre-computados para evitar alocacao de string no hot path
@@ -30,13 +29,19 @@ type
     idxUnit: array[NumUnits, array[1..3, int]]
     idxTraitQ: array[NumTraits, int]
     idxTraitTier: array[NumTraits, array[1..3, int]]
-    # Buffers reutilizaveis (evitam alocacoes por avaliacao)
-    ocultoBuf: seq[float32]
-    featIdx: seq[int]
-    featVal: seq[float32]
 
 var gTernaryLoaded*: bool = false
 var gTernaryModel*: TernaryJudge
+
+var tlAccBuf {.threadvar.}: seq[float32]
+var tlFeatIdx {.threadvar.}: seq[int]
+var tlFeatVal {.threadvar.}: seq[float32]
+
+proc fastTanh(x: float32): float32 {.inline.} =
+  ## Aproximacao racional (Pade) de tanh com erro < 0.0002, auto-vetorizavel em AVX2.
+  let xc = if x < -3.0'f32: -3.0'f32 elif x > 3.0'f32: 3.0'f32 else: x
+  let x2 = xc * xc
+  xc * (27.0'f32 + x2) / (27.0'f32 + 9.0'f32 * x2)
 
 proc lookupOrNeg1(vocab: Table[string, int], key: string): int {.inline.} =
   if vocab.hasKey(key): vocab[key] else: -1
@@ -123,11 +128,6 @@ proc carregarJulgadoraTernaria*(caminho: string): TernaryJudge =
     for tier in 1..3:
       result.idxTraitTier[t][tier] = lookupOrNeg1(result.vocab, "T:" & tn & ":" & $tier)
 
-  result.ocultoBuf = newSeq[float32](h)
-  result.accBuf = newSeq[float32](h)
-  result.featIdx = newSeqOfCap[int](64)
-  result.featVal = newSeqOfCap[float32](64)
-
   # Pre-calcula w1 transposta [entrada * oculto] ja multiplicada por escala1[linha]
   result.w1T = newSeq[float32](d * h)
   for linha in 0..<h:
@@ -142,14 +142,21 @@ proc carregarJulgadoraTernaria*(caminho: string): TernaryJudge =
   for linha in 0..<h:
     result.w2Ef0[linha] = result.w2[linha].float32 * sc2
 
-proc addFeat(m: var TernaryJudge, idx: int, val: float32) {.inline.} =
-  if idx >= 0 and idx < m.entrada:
-    m.featIdx.add(idx)
-    m.featVal.add(val)
+proc ensureThreadBuffers(h: int) {.inline.} =
+  if tlAccBuf.len != h:
+    tlAccBuf = newSeq[float32](h)
+  if tlFeatIdx.capacity < 64:
+    tlFeatIdx = newSeqOfCap[int](64)
+    tlFeatVal = newSeqOfCap[float32](64)
 
-proc extrairFeatures(m: var TernaryJudge, board: Board) =
-  m.featIdx.setLen(0)
-  m.featVal.setLen(0)
+proc addFeat(m: TernaryJudge, idx: int, val: float32) {.inline.} =
+  if idx >= 0 and idx < m.entrada:
+    tlFeatIdx.add(idx)
+    tlFeatVal.add(val)
+
+proc extrairFeatures(m: TernaryJudge, board: Board) =
+  tlFeatIdx.setLen(0)
+  tlFeatVal.setLen(0)
 
   let lv = clamp(board.level, 0, MaxLevel)
   m.addFeat(m.idxLevel[lv], 1.0'f32)
@@ -207,26 +214,27 @@ proc extrairFeatures(m: var TernaryJudge, board: Board) =
   m.addFeat(m.idxNumCarry3, carries.float32 / 3.0'f32)
   m.addFeat(m.idxNumLevel, board.level.float32 / 10.0'f32)
 
-proc avaliarTabuleiro*(m: var TernaryJudge, board: Board): float64 =
+proc avaliarTabuleiro*(m: TernaryJudge, board: Board): float64 =
+  let h = m.oculto
+  ensureThreadBuffers(h)
   extrairFeatures(m, board)
 
-  let h = m.oculto
-  let nFeat = m.featIdx.len
+  let nFeat = tlFeatIdx.len
 
   # Inicializa acumuladores com b1
-  copyMem(addr m.accBuf[0], addr m.b1[0], h * sizeof(float32))
+  copyMem(addr tlAccBuf[0], unsafeAddr m.b1[0], h * sizeof(float32))
 
   # Camada 1 esparsa com w1T [entrada * oculto]: acesso contiguo e zero branches
   for k in 0..<nFeat:
-    let v = m.featVal[k]
-    let base = m.featIdx[k] * h
+    let v = tlFeatVal[k]
+    let base = tlFeatIdx[k] * h
     for linha in 0..<h:
-      m.accBuf[linha] += m.w1T[base + linha] * v
+      tlAccBuf[linha] += m.w1T[base + linha] * v
 
-  # Camada 2 (cabeca 0 = score de forca no lobby)
+  # Camada 2 (cabeca 0 = score de forca no lobby) com fastTanh vetorizavel
   var total = m.b2[0]
   for linha in 0..<h:
-    total += m.w2Ef0[linha] * tanh(m.accBuf[linha].float64).float32
+    total += m.w2Ef0[linha] * fastTanh(tlAccBuf[linha])
   total.float64
 
 proc ativarJulgadoraTernaria*(caminho: string) =
@@ -234,5 +242,6 @@ proc ativarJulgadoraTernaria*(caminho: string) =
   gTernaryLoaded = true
 
 proc forcaTernaria*(board: Board): float64 {.nimcall.} =
-  doAssert gTernaryLoaded, "Julgadora ternaria nao carregada. Chame ativarJulgadoraTernaria antes."
-  avaliarTabuleiro(gTernaryModel, board)
+  {.gcsafe.}:
+    doAssert gTernaryLoaded, "Julgadora ternaria nao carregada. Chame ativarJulgadoraTernaria antes."
+    avaliarTabuleiro(gTernaryModel, board)

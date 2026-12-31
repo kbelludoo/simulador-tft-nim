@@ -1,7 +1,18 @@
 ## CLI do simulador offline de TFT em Nim puro (Fase 3 da IA ternaria).
 
-import std/[parseopt, strutils, monotimes, times, os]
+import std/[parseopt, strutils, monotimes, times, os, cpuinfo]
 import src/[tft_types, tft_judge, tft_ternary, tft_engine, tft_export, tft_mbvm_store]
+
+type
+  WorkerArg = object
+    startIdx: int
+    endIdx: int
+    semente: uint64
+    judge: JudgeFn
+    validas: ptr int
+    rodadas: ptr int
+    batchPtr: ptr UncheckedArray[MatchResult]
+    saveBatch: bool
 
 proc placementsValid(res: MatchResult): bool =
   var seen: array[1..NumPlayers, bool]
@@ -12,8 +23,22 @@ proc placementsValid(res: MatchResult): bool =
     seen[pl] = true
   true
 
+proc workerProc(arg: WorkerArg) {.thread.} =
+  {.gcsafe.}:
+    var localValid = 0
+    var localRounds = 0
+    for idx in arg.startIdx..arg.endIdx:
+      let res = simulateMatch(arg.semente, idx, arg.judge)
+      if placementsValid(res):
+        inc localValid
+      localRounds += res.rounds
+      if arg.saveBatch:
+        arg.batchPtr[idx - 1] = res
+    arg.validas[] = localValid
+    arg.rodadas[] = localRounds
+
 proc printUsage() =
-  echo "Uso: simulador_tft [--partidas:N] [--semente:S] [--saida:DIR] [--mbvm:ARQ.mbvm8k2] [--pesos:ARQ] [--bench-julgadora:N] [--detalhes]"
+  echo "Uso: simulador_tft [--partidas:N] [--semente:S] [--threads:N] [--saida:DIR] [--mbvm:ARQ.mbvm8k2] [--pesos:ARQ] [--bench-julgadora:N] [--detalhes]"
 
 proc makeSampleBoard(): Board =
   result.level = 8
@@ -31,6 +56,7 @@ proc makeSampleBoard(): Board =
 proc main() =
   var numPartidas = 1
   var semente: uint64 = 42'u64
+  var numThreads = 1
   var saidaDir = ""
   var mbvmPath = ""
   var pesosPath = ""
@@ -48,6 +74,9 @@ proc main() =
         numPartidas = parseInt(p.val)
       of "semente", "s":
         semente = parseBiggestUInt(p.val)
+      of "threads", "t":
+        let rawT = parseInt(p.val)
+        numThreads = if rawT <= 0: max(1, countProcessors()) else: rawT
       of "saida", "o":
         saidaDir = p.val
       of "mbvm", "m":
@@ -110,42 +139,72 @@ proc main() =
   var maxJsonBytes = 0
   var mbvmBatch: seq[MatchResult] = @[]
   if mbvmPath.len > 0:
-    mbvmBatch = newSeqOfCap[MatchResult](numPartidas)
+    mbvmBatch = newSeq[MatchResult](numPartidas)
 
-  for idx in 1..numPartidas:
-    let res = simulateMatch(semente, idx, judge)
-    if placementsValid(res):
-      inc validas
-    totalRodadas += res.rounds
+  let useParallel = numThreads > 1 and numPartidas >= 4 and saidaDir.len == 0 and not detalhes
+  let activeThreads = if useParallel: min(numThreads, numPartidas) else: 1
 
-    if mbvmPath.len > 0:
-      mbvmBatch.add(res)
+  if useParallel:
+    var threads = newSeq[Thread[WorkerArg]](activeThreads)
+    var wValid = newSeq[int](activeThreads)
+    var wRounds = newSeq[int](activeThreads)
+    let baseChunk = numPartidas div activeThreads
+    let rem = numPartidas mod activeThreads
+    var curStart = 1
+    let batchPtr = if mbvmPath.len > 0: cast[ptr UncheckedArray[MatchResult]](addr mbvmBatch[0]) else: nil
+    for ti in 0..<activeThreads:
+      let chunk = baseChunk + (if ti < rem: 1 else: 0)
+      let curEnd = curStart + chunk - 1
+      createThread(threads[ti], workerProc, WorkerArg(
+        startIdx: curStart,
+        endIdx: curEnd,
+        semente: semente,
+        judge: judge,
+        validas: addr wValid[ti],
+        rodadas: addr wRounds[ti],
+        batchPtr: batchPtr,
+        saveBatch: mbvmPath.len > 0
+      ))
+      curStart = curEnd + 1
+    joinThreads(threads)
+    for ti in 0..<activeThreads:
+      validas += wValid[ti]
+      totalRodadas += wRounds[ti]
+  else:
+    for idx in 1..numPartidas:
+      let res = simulateMatch(semente, idx, judge)
+      if placementsValid(res):
+        inc validas
+      totalRodadas += res.rounds
 
-    if saidaDir.len > 0:
-      let payload = toDatasetJson(res)
-      if payload.len > maxJsonBytes:
-        maxJsonBytes = payload.len
-      writeFile(saidaDir / (res.matchId & ".json"), payload)
+      if mbvmPath.len > 0:
+        mbvmBatch[idx - 1] = res
 
-    if detalhes and idx <= 5:
-      echo "=== Partida ", res.matchId, " (rodadas=", res.rounds, ") ==="
-      for j in 0..<NumPlayers:
-        let pl = res.players[j]
-        echo "  P", pl.id,
-             " | colocacao=", pl.placement,
-             " | nivel=", pl.level,
-             " | ouro=", pl.goldLeft,
-             " | units=", pl.units.len,
-             " | traits=", pl.traits.len,
-             " | dano=", pl.totalDamageToPlayers,
-             " | elims=", pl.playersEliminated,
-             " | forca=", formatFloat(pl.finalPower, ffDecimal, 2)
+      if saidaDir.len > 0:
+        let payload = toDatasetJson(res)
+        if payload.len > maxJsonBytes:
+          maxJsonBytes = payload.len
+        writeFile(saidaDir / (res.matchId & ".json"), payload)
+
+      if detalhes and idx <= 5:
+        echo "=== Partida ", res.matchId, " (rodadas=", res.rounds, ") ==="
+        for j in 0..<NumPlayers:
+          let pl = res.players[j]
+          echo "  P", pl.id,
+               " | colocacao=", pl.placement,
+               " | nivel=", pl.level,
+               " | ouro=", pl.goldLeft,
+               " | units=", pl.units.len,
+               " | traits=", pl.traits.len,
+               " | dano=", pl.totalDamageToPlayers,
+               " | elims=", pl.playersEliminated,
+               " | forca=", formatFloat(pl.finalPower, ffDecimal, 2)
 
   let elapsedMs = inMilliseconds(getMonoTime() - t0)
   let elapsedSec = max(elapsedMs.float64 / 1000.0, 0.0001)
   let partidasPorMin = (numPartidas.float64 / elapsedSec) * 60.0
 
-  echo "Julgadora: ", judgeName
+  echo "Julgadora: ", judgeName, " | threads=", activeThreads
   echo "Partidas simuladas: ", numPartidas
   echo "Colocacoes unicas 1..8: ", validas, "/", numPartidas
   echo "Media de rodadas: ", formatFloat(totalRodadas.float64 / numPartidas.float64, ffDecimal, 2)
