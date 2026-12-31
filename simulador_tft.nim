@@ -1,7 +1,7 @@
 ## CLI do simulador offline de TFT em Nim puro (Fase 3 da IA ternaria).
 
 import std/[parseopt, strutils, monotimes, times, os]
-import src/[tft_types, tft_judge, tft_ternary, tft_engine, tft_export]
+import src/[tft_types, tft_judge, tft_ternary, tft_engine, tft_export, tft_mbvm_store]
 
 proc placementsValid(res: MatchResult): bool =
   var seen: array[1..NumPlayers, bool]
@@ -13,7 +13,7 @@ proc placementsValid(res: MatchResult): bool =
   true
 
 proc printUsage() =
-  echo "Uso: simulador_tft [--partidas:N] [--semente:S] [--saida:DIR] [--pesos:ARQ] [--bench-julgadora:N] [--detalhes]"
+  echo "Uso: simulador_tft [--partidas:N] [--semente:S] [--saida:DIR] [--mbvm:ARQ.mbvm8k2] [--pesos:ARQ] [--bench-julgadora:N] [--detalhes]"
 
 proc makeSampleBoard(): Board =
   result.level = 8
@@ -32,6 +32,7 @@ proc main() =
   var numPartidas = 1
   var semente: uint64 = 42'u64
   var saidaDir = ""
+  var mbvmPath = ""
   var pesosPath = ""
   var benchN = 0
   var detalhes = false
@@ -49,6 +50,8 @@ proc main() =
         semente = parseBiggestUInt(p.val)
       of "saida", "o":
         saidaDir = p.val
+      of "mbvm", "m":
+        mbvmPath = p.val
       of "pesos", "p":
         pesosPath = p.val
       of "bench-julgadora", "b":
@@ -105,12 +108,18 @@ proc main() =
   var validas = 0
   var totalRodadas = 0
   var maxJsonBytes = 0
+  var mbvmBatch: seq[MatchResult] = @[]
+  if mbvmPath.len > 0:
+    mbvmBatch = newSeqOfCap[MatchResult](numPartidas)
 
   for idx in 1..numPartidas:
     let res = simulateMatch(semente, idx, judge)
     if placementsValid(res):
       inc validas
     totalRodadas += res.rounds
+
+    if mbvmPath.len > 0:
+      mbvmBatch.add(res)
 
     if saidaDir.len > 0:
       let payload = toDatasetJson(res)
@@ -144,6 +153,15 @@ proc main() =
   echo "Velocidade (partidas/min): ", formatFloat(partidasPorMin, ffDecimal, 0)
   if saidaDir.len > 0:
     echo "Maior arquivo JSON (bytes): ", maxJsonBytes
+  if mbvmPath.len > 0:
+    let mbvmDir = parentDir(mbvmPath)
+    if mbvmDir.len > 0:
+      createDir(mbvmDir)
+    salvarPartidasMbvm(mbvmPath, mbvmBatch)
+    let fSize = getFileSize(mbvmPath)
+    let resumo = carregarResumoMbvm(mbvmPath)
+    echo "MBVM-DB gravado: ", mbvmPath, " (", fSize, " bytes)"
+    echo "MBVM-DB verificado: matches=", resumo.matches, " boards=", resumo.boards, " edges=", resumo.edges
 
   if validas != numPartidas:
     stderr.writeLine "FALHA: nem todas as partidas tiveram colocacoes unicas 1..8."

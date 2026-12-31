@@ -1,7 +1,7 @@
 ## Suite de testes das regras do simulador offline de TFT.
 
-import std/[unittest, json]
-import ../src/[tft_rng, tft_types, tft_judge, tft_ternary, tft_engine, tft_export]
+import std/[unittest, json, os]
+import ../src/[tft_rng, tft_types, tft_judge, tft_ternary, tft_engine, tft_export, tft_mbvm_store]
 
 proc placementsAreUnique(res: MatchResult): bool =
   var seen: array[1..NumPlayers, bool]
@@ -170,3 +170,16 @@ suite "Regras de TFT":
 
     let res = simulateMatch(777'u64, 1, forcaTernaria)
     check placementsAreUnique(res)
+
+  test "MBVM-DB: gravacao e leitura de 10 partidas em .mbvm8k2":
+    createDir("trabalho")
+    let dbPath = "trabalho/test_tft.mbvm8k2"
+    var batch: seq[MatchResult] = @[]
+    for idx in 1..10:
+      batch.add(simulateMatch(555'u64, idx, forcaRegraFixa))
+    salvarPartidasMbvm(dbPath, batch)
+    check fileExists(dbPath)
+    let resumo = carregarResumoMbvm(dbPath)
+    check resumo.matches == 10
+    check resumo.boards == 80
+    check resumo.edges == 80

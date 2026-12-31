@@ -61,3 +61,11 @@ nim c -d:release --mm:orc -o:kaggle_runner.exe kaggle_runner.nim
 # Baixar pesos gerados para pesos/
 .\kaggle_runner.exe --cmd:baixar
 ```
+
+## Armazenamento nativo em `mbvm-db` (`.mbvm8k2`)
+O simulador inclui o codec binário `mbvm8k2` + grafo CSR em `src/mbvm/` e o adaptador `src/tft_mbvm_store.nim`:
+
+```powershell
+# Simula 100 partidas e grava em container unico .mbvm8k2 (1 no match -> 8 nos board via CSR)
+.\simulador_tft.exe --partidas:100 --semente:42 --mbvm:trabalho\tft_100.mbvm8k2
+```
