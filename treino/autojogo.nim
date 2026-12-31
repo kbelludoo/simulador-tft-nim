@@ -117,6 +117,8 @@ proc main() =
   var populacao = 16
   var lobbiesPorGer = 160
   var pesosPath = "pesos/pesos_ternario_512.bin"
+  var inicialPath = ""
+  var modoLiga = false
   var saidaPath = "pesos/politica_autojogo.json"
   var nThreads = 0
 
@@ -131,6 +133,8 @@ proc main() =
       of "populacao", "p": populacao = parseInt(p.val)
       of "lobbies", "l": lobbiesPorGer = parseInt(p.val)
       of "pesos": pesosPath = p.val
+      of "inicial", "i": inicialPath = p.val
+      of "liga": modoLiga = true
       of "saida", "o": saidaPath = p.val
       of "threads", "t": nThreads = parseInt(p.val)
       else: quit("Opcao desconhecida: " & p.key)
@@ -139,10 +143,13 @@ proc main() =
   if nThreads <= 0: nThreads = max(1, countProcessors())
   ativarJulgadoraTernaria(pesosPath)
   echo "Julgadora: ", pesosPath, " (", gTernaryModel.entrada, "x", gTernaryModel.oculto, ") | threads=", nThreads
-  echo "Auto-jogo: geracoes=", geracoes, " populacao=", populacao, " lobbies/ger=", lobbiesPorGer
+  echo "Auto-jogo: geracoes=", geracoes, " populacao=", populacao, " lobbies/ger=", lobbiesPorGer, " liga=", modoLiga
 
   let basePol = defaultPolicy()
-  var champion = basePol
+  let initPol = if inicialPath.len > 0: loadPolicy(inicialPath) else: basePol
+  if inicialPath.len > 0:
+    echo "Politica inicial (v1): ", inicialPath
+  var champion = initPol
   var rng = initRng(20261231'u64)
   let tStart = getMonoTime()
 
@@ -155,20 +162,44 @@ proc main() =
       pop[c] = mutatePolicy(champion, sigma, rng)
 
     var tasks = newSeq[LobbyTask](lobbiesPorGer)
-    for li in 0..<lobbiesPorGer:
-      var order = newSeq[int](populacao)
-      for k in 0..<populacao: order[k] = k
-      for k in countdown(populacao - 1, 1):
-        let j = rng.nextInt(k + 1)
-        swap(order[k], order[j])
-      var task = LobbyTask(seed: uint64(100000 + gen * 1000 + li), matchIdx: li + 1)
-      for s in 0..<NumPlayers:
-        let cid = order[s mod populacao]
-        task.seatIds[s] = cid
-        task.seatPolicies[s] = pop[cid]
-      tasks[li] = task
+    var popSizeEval = populacao
+    if modoLiga:
+      # Hall da Fama: seatId 0..populacao-1 = candidatas; populacao = oponentes (nao ranqueados)
+      popSizeEval = populacao + 1
+      for li in 0..<lobbiesPorGer:
+        let cid = li mod populacao
+        let candSeat = li mod NumPlayers
+        var task = LobbyTask(seed: uint64(200000 + gen * 1000 + li), matchIdx: li + 1)
+        var oppIdx = 0
+        for s in 0..<NumPlayers:
+          if s == candSeat:
+            task.seatIds[s] = cid
+            task.seatPolicies[s] = pop[cid]
+          else:
+            task.seatIds[s] = populacao
+            if oppIdx < 5:
+              task.seatPolicies[s] = champion
+            elif oppIdx == 5:
+              task.seatPolicies[s] = initPol
+            else:
+              task.seatPolicies[s] = basePol
+            inc oppIdx
+        tasks[li] = task
+    else:
+      for li in 0..<lobbiesPorGer:
+        var order = newSeq[int](populacao)
+        for k in 0..<populacao: order[k] = k
+        for k in countdown(populacao - 1, 1):
+          let j = rng.nextInt(k + 1)
+          swap(order[k], order[j])
+        var task = LobbyTask(seed: uint64(100000 + gen * 1000 + li), matchIdx: li + 1)
+        for s in 0..<NumPlayers:
+          let cid = order[s mod populacao]
+          task.seatIds[s] = cid
+          task.seatPolicies[s] = pop[cid]
+        tasks[li] = task
 
-    let stats = runLobbiesParallel(tasks, populacao, nThreads, forcaTernaria)
+    let stats = runLobbiesParallel(tasks, popSizeEval, nThreads, forcaTernaria)
     var ranked = newSeq[tuple[avgPl: float64, top4: float64, cid: int]](populacao)
     for c in 0..<populacao:
       let g = max(stats.cntGames[c], 1).float64
@@ -196,8 +227,34 @@ proc main() =
 
   let trainSec = inMilliseconds(getMonoTime() - tStart).float64 / 1000.0
 
-  # Validacao cega em 500 lobbies (4 cadeiras aprendidas vs 4 cadeiras regra fixa)
+  # Validacao cega A (se --inicial foi passado): 1 cadeira v2 vs 7 cadeiras v1 (500 lobbies)
+  var improved = true
   const valLobbies = 500
+  if inicialPath.len > 0:
+    var vTasksA = newSeq[LobbyTask](valLobbies)
+    for li in 0..<valLobbies:
+      var task = LobbyTask(seed: 88888888'u64, matchIdx: li + 1)
+      let v2Seat = li mod NumPlayers
+      for s in 0..<NumPlayers:
+        let isV2 = (s == v2Seat)
+        task.seatIds[s] = if isV2: 0 else: 1
+        task.seatPolicies[s] = if isV2: champion else: initPol
+      vTasksA[li] = task
+    let vsA = runLobbiesParallel(vTasksA, 2, nThreads, forcaTernaria)
+    let ga0 = max(vsA.cntGames[0], 1).float64
+    let ga1 = max(vsA.cntGames[1], 1).float64
+    let avgV2 = vsA.sumPlace[0].float64 / ga0
+    let avgV1 = vsA.sumPlace[1].float64 / ga1
+    echo "=== Validacao Cega A (", valLobbies, " lobbies, 1 v2 vs 7x v1) ==="
+    echo "v2        | placement medio=", formatFloat(avgV2, ffDecimal, 3),
+         " | top4=", formatFloat(vsA.cntTop4[0].float64 / ga0 * 100.0, ffDecimal, 1), "%",
+         " | top1=", formatFloat(vsA.cntTop1[0].float64 / ga0 * 100.0, ffDecimal, 1), "%"
+    echo "7x v1     | placement medio=", formatFloat(avgV1, ffDecimal, 3),
+         " | top4=", formatFloat(vsA.cntTop4[1].float64 / ga1 * 100.0, ffDecimal, 1), "%",
+         " | top1=", formatFloat(vsA.cntTop1[1].float64 / ga1 * 100.0, ffDecimal, 1), "%"
+    improved = avgV2 < 4.5
+
+  # Validacao cega B: 4 cadeiras campea vs 4 cadeiras regra fixa (500 lobbies)
   var vTasks = newSeq[LobbyTask](valLobbies)
   for li in 0..<valLobbies:
     var task = LobbyTask(seed: 99999999'u64, matchIdx: li + 1)
@@ -212,7 +269,7 @@ proc main() =
   let g0 = max(vs.cntGames[0], 1).float64
   let g1 = max(vs.cntGames[1], 1).float64
 
-  echo "=== Validacao Cega (", valLobbies, " lobbies, 4 aprendidas vs 4 fixas) ==="
+  echo "=== Validacao Cega B (", valLobbies, " lobbies, 4 aprendidas vs 4 fixas) ==="
   echo "Aprendida | placement medio=", formatFloat(vs.sumPlace[0].float64 / g0, ffDecimal, 3),
        " | top4=", formatFloat(vs.cntTop4[0].float64 / g0 * 100.0, ffDecimal, 1), "%",
        " | top1=", formatFloat(vs.cntTop1[0].float64 / g0 * 100.0, ffDecimal, 1), "%"
@@ -222,7 +279,10 @@ proc main() =
   echo "Tempo total treino: ", formatFloat(trainSec, ffDecimal, 1), "s"
 
   createDir(parentDir(saidaPath))
-  savePolicy(champion, saidaPath)
-  echo "Politica salva em: ", saidaPath
+  if improved:
+    savePolicy(champion, saidaPath)
+    echo "Politica SUPEROU v1 (avg < 4.5). Salva em: ", saidaPath
+  else:
+    echo "Politica NAO superou v1 (avg >= 4.5). Mantida politica anterior em: ", saidaPath
 
 main()
