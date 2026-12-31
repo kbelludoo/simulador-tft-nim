@@ -1,8 +1,124 @@
 ## Carregador e avaliador em Nim puro da julgadora ternaria (julgadora-ternaria-tft-v1).
 ## Desempacota 5 pesos ternarios por byte (3^5 = 243 < 256) e expoe JudgeFn*.
+##
+## Motor de inferencia:
+##   - Em CPUs com AVX2 + BMI2 (Intel moderno / AMD Zen3+): planos de bits +1/-1
+##     (75 KB para 601x512, cabem no L2) com expansao em registrador via PDEP + AVX2
+##     e fastTanh vetorizado em AVX2 (zero tabela na memoria, zero branch).
+##   - Fallback automatico em int8 (300 KB) para CPUs sem AVX2/BMI2 ou h % 8 != 0.
 
-import std/[json, math, strutils, tables]
+import std/[json, strutils, tables]
 import tft_types
+
+{.emit: """
+#include <stdint.h>
+#if defined(__AVX2__) && defined(__BMI2__)
+#include <immintrin.h>
+
+static double tft_eval_bp_pdep_avx2(
+    const uint8_t* posBytes, const uint8_t* negBytes,
+    const float* b1, const float* esc1,
+    const float* w2Ef0, float b2_0, int h,
+    const int* fIdx, const float* fVal, int nFeat,
+    float* acc
+) {
+    int nBytes = h >> 3;
+    const __m256 zero = _mm256_setzero_ps();
+    for (int i = 0; i < h; i += 8) _mm256_storeu_ps(acc + i, zero);
+
+    for (int k = 0; k < nFeat; ++k) {
+        const uint8_t* pRow = posBytes + (size_t)fIdx[k] * nBytes;
+        const uint8_t* nRow = negBytes + (size_t)fIdx[k] * nBytes;
+        __m256 vv = _mm256_set1_ps(fVal[k]);
+        for (int bi = 0; bi < nBytes; ++bi) {
+            uint64_t pm = _pdep_u64((uint64_t)pRow[bi], 0x8080808080808080ULL);
+            uint64_t nm = _pdep_u64((uint64_t)nRow[bi], 0x8080808080808080ULL);
+            __m128i p8 = _mm_cvtsi64_si128((long long)pm);
+            __m128i n8 = _mm_cvtsi64_si128((long long)nm);
+            __m256i pMask = _mm256_srai_epi32(_mm256_cvtepi8_epi32(p8), 31);
+            __m256i nMask = _mm256_srai_epi32(_mm256_cvtepi8_epi32(n8), 31);
+            __m256 pv = _mm256_and_ps(vv, _mm256_castsi256_ps(pMask));
+            __m256 nv = _mm256_and_ps(vv, _mm256_castsi256_ps(nMask));
+            __m256 cur = _mm256_loadu_ps(acc + (bi << 3));
+            cur = _mm256_add_ps(cur, _mm256_sub_ps(pv, nv));
+            _mm256_storeu_ps(acc + (bi << 3), cur);
+        }
+    }
+
+    const __m256 vMin = _mm256_set1_ps(-3.0f);
+    const __m256 vMax = _mm256_set1_ps(3.0f);
+    const __m256 v27 = _mm256_set1_ps(27.0f);
+    const __m256 v9 = _mm256_set1_ps(9.0f);
+    __m256 sumV = _mm256_setzero_ps();
+    for (int i = 0; i < h; i += 8) {
+        __m256 x = _mm256_fmadd_ps(_mm256_loadu_ps(esc1 + i), _mm256_loadu_ps(acc + i), _mm256_loadu_ps(b1 + i));
+        x = _mm256_max_ps(vMin, _mm256_min_ps(vMax, x));
+        __m256 x2 = _mm256_mul_ps(x, x);
+        __m256 th = _mm256_div_ps(_mm256_mul_ps(x, _mm256_add_ps(v27, x2)), _mm256_fmadd_ps(v9, x2, v27));
+        sumV = _mm256_fmadd_ps(_mm256_loadu_ps(w2Ef0 + i), th, sumV);
+    }
+    float tmp[8];
+    _mm256_storeu_ps(tmp, sumV);
+    return (double)(b2_0 + tmp[0] + tmp[1] + tmp[2] + tmp[3] + tmp[4] + tmp[5] + tmp[6] + tmp[7]);
+}
+#else
+static double tft_eval_bp_pdep_avx2(
+    const uint8_t* posBytes, const uint8_t* negBytes,
+    const float* b1, const float* esc1,
+    const float* w2Ef0, float b2_0, int h,
+    const int* fIdx, const float* fVal, int nFeat,
+    float* acc
+) {
+    (void)posBytes; (void)negBytes; (void)b1; (void)esc1;
+    (void)w2Ef0; (void)b2_0; (void)h; (void)fIdx; (void)fVal; (void)nFeat; (void)acc;
+    return 0.0;
+}
+#endif
+
+static inline float tft_fast_tanh_f(float x) {
+    float xc = x < -3.0f ? -3.0f : (x > 3.0f ? 3.0f : x);
+    float x2 = xc * xc;
+    return xc * (27.0f + x2) / (27.0f + 9.0f * x2);
+}
+
+static double tft_eval_i8_fallback(
+    const int8_t* w1T_i8,
+    const float* b1, const float* esc1,
+    const float* w2Ef0, float b2_0, int h,
+    const int* fIdx, const float* fVal, int nFeat,
+    float* acc
+) {
+    for (int i = 0; i < h; ++i) acc[i] = 0.0f;
+    for (int k = 0; k < nFeat; ++k) {
+        const int8_t* row = w1T_i8 + (size_t)fIdx[k] * h;
+        float v = fVal[k];
+        for (int i = 0; i < h; ++i) acc[i] += (float)row[i] * v;
+    }
+    float total = b2_0;
+    for (int i = 0; i < h; ++i) total += w2Ef0[i] * tft_fast_tanh_f(b1[i] + esc1[i] * acc[i]);
+    return (double)total;
+}
+
+static inline int tft_has_pdep_avx2(void) {
+#if defined(__AVX2__) && defined(__BMI2__)
+    return 1;
+#else
+    return 0;
+#endif
+}
+""".}
+
+proc cEvalBpPdepAvx2(posBytes, negBytes: ptr uint8, b1, esc1, w2Ef0: ptr float32,
+                     b2_0: float32, h: cint, fIdx: ptr cint, fVal: ptr float32,
+                     nFeat: cint, acc: ptr float32): float64
+                     {.importc: "tft_eval_bp_pdep_avx2", nodecl.}
+
+proc cEvalI8Fallback(w1T_i8: ptr int8, b1, esc1, w2Ef0: ptr float32,
+                     b2_0: float32, h: cint, fIdx: ptr cint, fVal: ptr float32,
+                     nFeat: cint, acc: ptr float32): float64
+                     {.importc: "tft_eval_i8_fallback", nodecl.}
+
+proc cHasPdepAvx2(): cint {.importc: "tft_has_pdep_avx2", nodecl.}
 
 type
   TernaryJudge* = object
@@ -12,10 +128,12 @@ type
     escala2*: array[2, float32]
     b1*: seq[float32]
     b2*: array[2, float32]
-    w1*: seq[int8]   ## shape: [oculto * entrada], valores em {-1, 0, +1}
-    w2*: seq[int8]   ## shape: [2 * oculto], valores em {-1, 0, +1}
-    w1T: seq[float32]   ## transposta pre-escalada [entrada * oculto] para entrada esparsa sem branches
-    w2Ef0: seq[float32] ## cabeca 0 pre-escalada [oculto]
+    w1*: seq[int8]       ## shape: [oculto * entrada], valores em {-1, 0, +1}
+    w2*: seq[int8]       ## shape: [2 * oculto], valores em {-1, 0, +1}
+    posBytes*: seq[uint8] ## plano +1 transposto [entrada * (oculto/8)] (75 KB p/ 601x512)
+    negBytes*: seq[uint8] ## plano -1 transposto [entrada * (oculto/8)]
+    w1T_i8*: seq[int8]    ## fallback int8 transposto [entrada * oculto]
+    w2Ef0: seq[float32]   ## cabeca 0 pre-escalada [oculto]
     vocab*: Table[string, int]
     vocabLen*: int
     # Indices pre-computados para evitar alocacao de string no hot path
@@ -35,14 +153,11 @@ var gTernaryModel*: TernaryJudge
 var gEnsembleModels*: seq[TernaryJudge] = @[]
 
 var tlAccBuf {.threadvar.}: seq[float32]
-var tlFeatIdx {.threadvar.}: seq[int]
+var tlFeatIdx {.threadvar.}: seq[cint]
 var tlFeatVal {.threadvar.}: seq[float32]
 
-proc fastTanh(x: float32): float32 {.inline.} =
-  ## Aproximacao racional (Pade) de tanh com erro < 0.0002, auto-vetorizavel em AVX2.
-  let xc = if x < -3.0'f32: -3.0'f32 elif x > 3.0'f32: 3.0'f32 else: x
-  let x2 = xc * xc
-  xc * (27.0'f32 + x2) / (27.0'f32 + 9.0'f32 * x2)
+proc ternaryBackendName*(): string =
+  if cHasPdepAvx2() != 0: "bitplanes-PDEP+AVX2" else: "int8-fallback"
 
 proc lookupOrNeg1(vocab: Table[string, int], key: string): int {.inline.} =
   if vocab.hasKey(key): vocab[key] else: -1
@@ -129,13 +244,23 @@ proc carregarJulgadoraTernaria*(caminho: string): TernaryJudge =
     for tier in 1..3:
       result.idxTraitTier[t][tier] = lookupOrNeg1(result.vocab, "T:" & tn & ":" & $tier)
 
-  # Pre-calcula w1 transposta [entrada * oculto] ja multiplicada por escala1[linha]
-  result.w1T = newSeq[float32](d * h)
+  # Constroi planos de bits +1/-1 transpostos [entrada * (oculto/8)] e fallback int8
+  result.w1T_i8 = newSeq[int8](d * h)
+  let nBytes = h shr 3
+  if (h and 7) == 0:
+    result.posBytes = newSeq[uint8](d * nBytes)
+    result.negBytes = newSeq[uint8](d * nBytes)
   for linha in 0..<h:
-    let sc = result.escala1[linha]
-    let rowBase = linha * d
+    let rb = linha * d
     for col in 0..<d:
-      result.w1T[col * h + linha] = result.w1[rowBase + col].float32 * sc
+      let q = result.w1[rb + col]
+      result.w1T_i8[col * h + linha] = q
+      if (h and 7) == 0:
+        let bi = col * nBytes + (linha shr 3)
+        if q == 1'i8:
+          result.posBytes[bi] = result.posBytes[bi] or uint8(1'u8 shl (linha and 7))
+        elif q == -1'i8:
+          result.negBytes[bi] = result.negBytes[bi] or uint8(1'u8 shl (linha and 7))
 
   # Pre-calcula cabeca 0 de w2 ja multiplicada por escala2[0]
   result.w2Ef0 = newSeq[float32](h)
@@ -147,12 +272,12 @@ proc ensureThreadBuffers(h: int) {.inline.} =
   if tlAccBuf.len != h:
     tlAccBuf = newSeq[float32](h)
   if tlFeatIdx.capacity < 64:
-    tlFeatIdx = newSeqOfCap[int](64)
+    tlFeatIdx = newSeqOfCap[cint](64)
     tlFeatVal = newSeqOfCap[float32](64)
 
 proc addFeat(m: TernaryJudge, idx: int, val: float32) {.inline.} =
   if idx >= 0 and idx < m.entrada:
-    tlFeatIdx.add(idx)
+    tlFeatIdx.add(cint(idx))
     tlFeatVal.add(val)
 
 proc extrairFeatures(m: TernaryJudge, board: Board) =
@@ -220,23 +345,25 @@ proc avaliarTabuleiro*(m: TernaryJudge, board: Board): float64 =
   ensureThreadBuffers(h)
   extrairFeatures(m, board)
 
-  let nFeat = tlFeatIdx.len
+  let nFeat = cint(tlFeatIdx.len)
+  let fIdxPtr = if nFeat > 0: addr tlFeatIdx[0] else: nil
+  let fValPtr = if nFeat > 0: addr tlFeatVal[0] else: nil
 
-  # Inicializa acumuladores com b1
-  copyMem(addr tlAccBuf[0], unsafeAddr m.b1[0], h * sizeof(float32))
-
-  # Camada 1 esparsa com w1T [entrada * oculto]: acesso contiguo e zero branches
-  for k in 0..<nFeat:
-    let v = tlFeatVal[k]
-    let base = tlFeatIdx[k] * h
-    for linha in 0..<h:
-      tlAccBuf[linha] += m.w1T[base + linha] * v
-
-  # Camada 2 (cabeca 0 = score de forca no lobby) com fastTanh vetorizavel
-  var total = m.b2[0]
-  for linha in 0..<h:
-    total += m.w2Ef0[linha] * fastTanh(tlAccBuf[linha])
-  total.float64
+  when defined(avx2) or true:
+    if cHasPdepAvx2() != 0 and (h and 7) == 0:
+      return cEvalBpPdepAvx2(
+        unsafeAddr m.posBytes[0], unsafeAddr m.negBytes[0],
+        unsafeAddr m.b1[0], unsafeAddr m.escala1[0],
+        unsafeAddr m.w2Ef0[0], m.b2[0], cint(h),
+        fIdxPtr, fValPtr, nFeat, addr tlAccBuf[0]
+      )
+    else:
+      return cEvalI8Fallback(
+        unsafeAddr m.w1T_i8[0],
+        unsafeAddr m.b1[0], unsafeAddr m.escala1[0],
+        unsafeAddr m.w2Ef0[0], m.b2[0], cint(h),
+        fIdxPtr, fValPtr, nFeat, addr tlAccBuf[0]
+      )
 
 proc ativarJulgadoraTernaria*(caminho: string) =
   gTernaryModel = carregarJulgadoraTernaria(caminho)
