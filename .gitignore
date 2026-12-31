@@ -1,0 +1,13 @@
+# Segredos / chaves
+env
+*.env
+*.key
+*.pem
+
+# Binarios e cache de build
+simulador_tft.exe
+tests/*.exe
+nimcache/
+
+# Saidas temporarias e amostras
+trabalho/
