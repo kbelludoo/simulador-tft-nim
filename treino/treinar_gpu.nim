@@ -261,7 +261,8 @@ proc salvarPesos(d, h: int, w1, b1, w2: seq[float32], b2: array[2, float32],
   writeFile(caminho, $cabecalho & "\n" & packed)
 
 proc treinarGpu(g: var GpuCtx, d, h: int, lobbies, validacao: seq[Lobby],
-                epocas: int, w1, b1, w2: var seq[float32], b2: var array[2, float32]):
+                epocas: int, seedShuffle: uint64,
+                w1, b1, w2: var seq[float32], b2: var array[2, float32]):
                 tuple[perda: float64, melhorEpoca: int, validacaoPares: float64] =
   var err: cl_int
   let w1Bytes = csize_t(w1.len * 4)
@@ -396,7 +397,7 @@ proc treinarGpu(g: var GpuCtx, d, h: int, lobbies, validacao: seq[Lobby],
   discard clSetKernelArg(g.kBackW1, 11, csize_t(4), addr lrArg)
   discard clSetKernelArg(g.kBackW1, 12, csize_t(4), addr wdArg)
 
-  var rng = Rng(estado: 777)
+  var rng = Rng(estado: seedShuffle)
   var ordem = newSeq[int](lobbies.len)
   for i in 0..<ordem.len: ordem[i] = i
 
@@ -568,6 +569,8 @@ proc main() =
   var dirDataset = "../dataset/partidas"
   var dirSaida = "."
   var epocas = 25
+  var baseSeed: uint64 = 1234'u64
+  var ensembleK = 1
   var tamanhos = @[512, 1024, 2048]
   var i = 1
   while i <= paramCount():
@@ -575,12 +578,14 @@ proc main() =
     of "--dataset": inc i; dirDataset = paramStr(i)
     of "--saida": inc i; dirSaida = paramStr(i)
     of "--epocas": inc i; epocas = parseInt(paramStr(i))
+    of "--semente": inc i; baseSeed = parseBiggestUInt(paramStr(i))
+    of "--ensemble": inc i; ensembleK = max(1, parseInt(paramStr(i)))
     of "--oculto":
       inc i
       tamanhos = if paramStr(i) == "todos": @[512, 1024, 2048, 4096, 8192]
                  else: @[parseInt(paramStr(i))]
     else:
-      quit("Uso: treinar_gpu --dataset DIR --saida DIR --epocas N --oculto 512|1024|2048|4096|8192|todos")
+      quit("Uso: treinar_gpu --dataset DIR --saida DIR --epocas N --oculto 512|1024|2048|4096|8192|todos [--semente S] [--ensemble K]")
     inc i
 
   var gpu = initGpu(KernelPath)
@@ -644,28 +649,51 @@ proc main() =
 
   createDir(dirSaida)
   for h in tamanhos:
-    var rngT = Rng(estado: 1234)
-    var w1 = newSeq[float32](h * d)
-    var b1 = newSeq[float32](h)
-    var w2 = newSeq[float32](2 * h)
-    var b2 = [0.0'f32, 0.0'f32]
-    let d1 = 1.0 / sqrt(30.0)
-    for k in 0..<w1.len: w1[k] = (rngT.normal() * d1).float32
-    let d2 = 1.0 / sqrt(h.float64)
-    for k in 0..<w2.len: w2[k] = (rngT.normal() * d2).float32
+    var sumForcas0 = newSeq[array[8, float64]](lobbiesTeste.len)
+    var sumForcas1 = newSeq[array[8, float64]](lobbiesTeste.len)
+    for k in 1..ensembleK:
+      let seedInit = baseSeed + uint64(k - 1) * 1000'u64
+      let seedShuf = 777'u64 + uint64(k - 1) * 1000'u64
+      var rngT = Rng(estado: seedInit)
+      var w1 = newSeq[float32](h * d)
+      var b1 = newSeq[float32](h)
+      var w2 = newSeq[float32](2 * h)
+      var b2 = [0.0'f32, 0.0'f32]
+      let d1 = 1.0 / sqrt(30.0)
+      for idx in 0..<w1.len: w1[idx] = (rngT.normal() * d1).float32
+      let d2 = 1.0 / sqrt(h.float64)
+      for idx in 0..<w2.len: w2[idx] = (rngT.normal() * d2).float32
 
-    let t0 = epochTime()
-    let res = treinarGpu(gpu, d, h, lobbiesTreinoReal, lobbiesVal, epocas, w1, b1, w2, b2)
-    let dt = epochTime() - t0
+      let t0 = epochTime()
+      let res = treinarGpu(gpu, d, h, lobbiesTreinoReal, lobbiesVal, epocas, seedShuf, w1, b1, w2, b2)
+      let dt = epochTime() - t0
 
-    let mT = avaliar(forcasRedeCpu(d, h, w1, b1, w2, b2, lobbiesTeste, 0), lobbiesTeste)
-    let aucT = avaliar(forcasRedeCpu(d, h, w1, b1, w2, b2, lobbiesTeste, 1), lobbiesTeste).aucTop4
-    let outPath = dirSaida / &"pesos_ternario_{h}.bin"
-    salvarPesos(d, h, w1, b1, w2, b2, vocab, outPath)
-    let kb = getFileSize(outPath).float64 / 1024.0
-    echo &"GPU Oculto {h} (melhor epoca {res.melhorEpoca}/{epocas}, val {res.validacaoPares * 100:.1f}%, treino {dt:.1f}s):"
-    echo &"  ternaria: pares {mT.paresAcerto * 100:.1f}%, mesmo nivel {mT.paresMesmoNivel * 100:.1f}%, AUC top4 {aucT:.3f}, MAE {mT.maeColocacao:.2f}, perda {res.perda:.3f}"
-    echo &"  pesos: {int(round(kb))} KB -> {outPath}"
+      let f0 = forcasRedeCpu(d, h, w1, b1, w2, b2, lobbiesTeste, 0)
+      let f1 = forcasRedeCpu(d, h, w1, b1, w2, b2, lobbiesTeste, 1)
+      for li in 0..<lobbiesTeste.len:
+        for b in 0..7:
+          sumForcas0[li][b] += f0[li][b]
+          sumForcas1[li][b] += f1[li][b]
+
+      let mT = avaliar(f0, lobbiesTeste)
+      let aucT = avaliar(f1, lobbiesTeste).aucTop4
+      let suffix = if ensembleK > 1: &"_s{k}" else: ""
+      let outPath = dirSaida / &"pesos_ternario_{h}{suffix}.bin"
+      salvarPesos(d, h, w1, b1, w2, b2, vocab, outPath)
+      let kb = getFileSize(outPath).float64 / 1024.0
+      echo &"GPU Oculto {h}{suffix} (seed={seedInit}, melhor epoca {res.melhorEpoca}/{epocas}, val {res.validacaoPares * 100:.1f}%, treino {dt:.1f}s):"
+      echo &"  ternaria: pares {mT.paresAcerto * 100:.1f}%, mesmo nivel {mT.paresMesmoNivel * 100:.1f}%, AUC top4 {aucT:.3f}, MAE {mT.maeColocacao:.2f}, perda {res.perda:.3f}"
+      echo &"  pesos: {int(round(kb))} KB -> {outPath}"
+
+    if ensembleK > 1:
+      for li in 0..<lobbiesTeste.len:
+        for b in 0..7:
+          sumForcas0[li][b] /= ensembleK.float64
+          sumForcas1[li][b] /= ensembleK.float64
+      let mEns = avaliar(sumForcas0, lobbiesTeste)
+      let aucEns = avaliar(sumForcas1, lobbiesTeste).aucTop4
+      echo &"=== ENSEMBLE {ensembleK}x Oculto {h} (media das notas) ==="
+      echo &"  ensemble: pares {mEns.paresAcerto * 100:.2f}%, mesmo nivel {mEns.paresMesmoNivel * 100:.2f}% ({mEns.nParesMesmoNivel} pares), AUC top4 {aucEns:.4f}, MAE {mEns.maeColocacao:.3f}"
 
 when isMainModule:
   main()

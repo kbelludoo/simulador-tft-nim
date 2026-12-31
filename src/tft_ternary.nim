@@ -32,6 +32,7 @@ type
 
 var gTernaryLoaded*: bool = false
 var gTernaryModel*: TernaryJudge
+var gEnsembleModels*: seq[TernaryJudge] = @[]
 
 var tlAccBuf {.threadvar.}: seq[float32]
 var tlFeatIdx {.threadvar.}: seq[int]
@@ -245,3 +246,20 @@ proc forcaTernaria*(board: Board): float64 {.nimcall.} =
   {.gcsafe.}:
     doAssert gTernaryLoaded, "Julgadora ternaria nao carregada. Chame ativarJulgadoraTernaria antes."
     avaliarTabuleiro(gTernaryModel, board)
+
+proc ativarEnsembleTernario*(caminhos: seq[string]) =
+  doAssert caminhos.len > 0, "Lista de pesos vazia para ensemble."
+  gEnsembleModels = newSeq[TernaryJudge](caminhos.len)
+  for i, p in caminhos:
+    gEnsembleModels[i] = carregarJulgadoraTernaria(p)
+  gTernaryModel = gEnsembleModels[0]
+  gTernaryLoaded = true
+
+proc forcaTernariaEnsemble*(board: Board): float64 {.nimcall.} =
+  {.gcsafe.}:
+    let n = gEnsembleModels.len
+    doAssert n > 0, "Ensemble nao carregado. Chame ativarEnsembleTernario antes."
+    var soma = 0.0
+    for i in 0..<n:
+      soma += avaliarTabuleiro(gEnsembleModels[i], board)
+    soma / n.float64

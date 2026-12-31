@@ -101,9 +101,18 @@ proc main() =
   var judge: JudgeFn = forcaRegraFixa
   var judgeName = "regra-fixa"
   if pesosPath.len > 0:
-    ativarJulgadoraTernaria(pesosPath)
-    judge = forcaTernaria
-    judgeName = "ternaria(" & $gTernaryModel.entrada & "x" & $gTernaryModel.oculto & ")"
+    if ',' in pesosPath:
+      var paths: seq[string] = @[]
+      for part in pesosPath.split(','):
+        let trimmed = part.strip()
+        if trimmed.len > 0: paths.add(trimmed)
+      ativarEnsembleTernario(paths)
+      judge = forcaTernariaEnsemble
+      judgeName = "ensemble-" & $paths.len & "x(" & $gTernaryModel.entrada & "x" & $gTernaryModel.oculto & ")"
+    else:
+      ativarJulgadoraTernaria(pesosPath)
+      judge = forcaTernaria
+      judgeName = "ternaria(" & $gTernaryModel.entrada & "x" & $gTernaryModel.oculto & ")"
 
   if benchN > 0:
     let b = makeSampleBoard()
