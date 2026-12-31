@@ -1,0 +1,74 @@
+name: Build WASM Benchmark and Deploy Pages
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "docs/**"
+      - "src/**"
+      - "pesos/pesos_ternario_512.bin"
+      - ".github/workflows/pages-wasm.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Nim
+        uses: jiro4989/setup-nim-action@v2
+        with:
+          nim-version: "2.2.4"
+
+      - name: Setup Emscripten
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: "3.1.74"
+
+      - name: Compile Nim -> C -> WASM (-msimd128)
+        run: |
+          mkdir -p docs/pesos
+          cp -f pesos/pesos_ternario_512.bin docs/pesos/pesos_ternario_512.bin
+          nim c \
+            --os:linux --cpu:wasm32 --cc:clang \
+            -d:release -d:emscripten --mm:orc \
+            --threads:off --exceptions:goto --noMain:on \
+            --nimcache:nimcache_wasm \
+            --compileOnly \
+            docs/bench_wasm.nim
+          emcc -O3 -msimd128 \
+            -I"$(nim dump --verbosity:0 dummy 2>&1 | tail -n 1 || true)" \
+            -I"$(dirname $(which nim))/../lib" \
+            nimcache_wasm/*.c \
+            -s EXPORTED_FUNCTIONS='["_wasm_init_weights","_wasm_bench_judge","_wasm_bench_sim","_malloc","_free"]' \
+            -s EXPORTED_RUNTIME_METHODS='["UTF8ToString","stringToUTF8","lengthBytesUTF8","HEAPU8"]' \
+            -s ALLOW_MEMORY_GROWTH=1 \
+            -s MODULARIZE=1 \
+            -s EXPORT_NAME=createTftWasm \
+            -o docs/bench_wasm.js
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs
+
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

@@ -85,7 +85,7 @@
       <div class="meta-grid">
         <div class="meta-item">
           <div class="meta-label">Caminho</div>
-          <div class="meta-val">Nim → JavaScript</div>
+          <div class="meta-val" id="m-path">carregando…</div>
         </div>
         <div class="meta-item">
           <div class="meta-label">Arquitetura</div>
@@ -146,6 +146,19 @@
     const statusEl = document.getElementById("status");
     const btnJudge = document.getElementById("btn-judge");
     const btnSim = document.getElementById("btn-sim");
+    const pathEl = document.getElementById("m-path");
+
+    let backend = null;
+
+    function loadScript(src) {
+      return new Promise((resolve, reject) => {
+        const s = document.createElement("script");
+        s.src = src;
+        s.onload = () => resolve();
+        s.onerror = () => reject(new Error("Falha ao carregar " + src));
+        document.head.appendChild(s);
+      });
+    }
 
     async function boot() {
       try {
@@ -156,9 +169,43 @@
         if (nlIdx <= 0) throw new Error("Cabeçalho JSON ausente");
         const headerStr = new TextDecoder("utf-8").decode(buf.subarray(0, nlIdx));
         const binBytes = buf.subarray(nlIdx + 1);
-        const info = JSON.parse(tftInitWeights(headerStr, binBytes, buf.length));
-        if (!info.ok) throw new Error("Falha ao inicializar pesos");
 
+        let info = null;
+        try {
+          await loadScript("bench_wasm.js");
+          if (typeof createTftWasm === "function") {
+            const mod = await createTftWasm();
+            const hLen = mod.lengthBytesUTF8(headerStr) + 1;
+            const hPtr = mod._malloc(hLen);
+            mod.stringToUTF8(headerStr, hPtr, hLen);
+            const bPtr = mod._malloc(binBytes.length);
+            mod.HEAPU8.set(binBytes, bPtr);
+            const resPtr = mod._wasm_init_weights(hPtr, bPtr, binBytes.length, buf.length);
+            info = JSON.parse(mod.UTF8ToString(resPtr));
+            mod._free(hPtr);
+            mod._free(bPtr);
+            if (!info.ok) throw new Error(info.erro || "WASM init falhou");
+            backend = {
+              name: "Nim → WASM (-msimd128)",
+              benchJudge: (n) => JSON.parse(mod.UTF8ToString(mod._wasm_bench_judge(n))),
+              benchSim: (n, seed) => JSON.parse(mod.UTF8ToString(mod._wasm_bench_sim(n, seed)))
+            };
+          }
+        } catch (_wasmErr) {
+          backend = null;
+        }
+
+        if (!backend) {
+          info = JSON.parse(tftInitWeights(headerStr, binBytes, buf.length));
+          if (!info.ok) throw new Error("Falha ao inicializar pesos (JS)");
+          backend = {
+            name: "Nim → JavaScript",
+            benchJudge: (n) => JSON.parse(tftBenchJudge(n)),
+            benchSim: (n, seed) => JSON.parse(tftBenchSim(n, seed))
+          };
+        }
+
+        pathEl.textContent = backend.name;
         document.getElementById("m-arch").textContent = info.entrada + "×" + info.oculto;
         document.getElementById("m-size").textContent = (info.bytes / 1024).toFixed(1) + " KB";
         document.getElementById("m-vocab").textContent = info.vocab + " features";
@@ -178,14 +225,14 @@
       statusEl.textContent = "Executando 50.000 avaliações…";
       statusEl.className = "";
       setTimeout(() => {
-        const r = JSON.parse(tftBenchJudge(50000));
+        const r = backend.benchJudge(50000);
         document.getElementById("card-judge").style.display = "block";
         document.getElementById("r-evals").textContent = r.avaliacoes.toLocaleString("pt-BR");
         document.getElementById("r-ms").textContent = r.tempoMs.toFixed(2) + " ms";
         document.getElementById("r-eps").textContent = Math.round(r.avalPorSeg).toLocaleString("pt-BR") + " / s";
         document.getElementById("r-us").textContent = r.usPorAval.toFixed(2) + " µs";
         document.getElementById("r-chk").innerHTML = "<code>" + r.checksum.toFixed(4) + "</code>";
-        statusEl.textContent = "Medição da julgadora concluída.";
+        statusEl.textContent = "Medição da julgadora concluída (" + backend.name + ").";
         statusEl.className = "ok";
         btnJudge.disabled = false;
         btnSim.disabled = false;
@@ -198,14 +245,14 @@
       statusEl.textContent = "Simulando 25 partidas completas com a julgadora ternária…";
       statusEl.className = "";
       setTimeout(() => {
-        const s = JSON.parse(tftBenchSim(25, 123456789));
+        const s = backend.benchSim(25, 123456789);
         document.getElementById("card-sim").style.display = "block";
         document.getElementById("s-n").textContent = s.partidas;
         document.getElementById("s-valid").textContent = s.validas + "/" + s.partidas;
         document.getElementById("s-rounds").textContent = s.mediaRodadas.toFixed(2);
         document.getElementById("s-ms").textContent = s.tempoMs.toFixed(1) + " ms";
         document.getElementById("s-ppm").textContent = Math.round(s.partidasPorMin).toLocaleString("pt-BR") + " / min";
-        statusEl.textContent = "Medição do simulador concluída.";
+        statusEl.textContent = "Medição do simulador concluída (" + backend.name + ").";
         statusEl.className = "ok";
         btnJudge.disabled = false;
         btnSim.disabled = false;
