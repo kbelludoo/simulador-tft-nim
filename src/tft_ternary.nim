@@ -25,7 +25,7 @@ type
     idxNumItems: int
     idxNumCarry3: int
     idxNumLevel: int
-    idxComp: array[NumComponents, int]
+    idxItem: array[NumItems, int]
     idxUnit: array[NumUnits, array[1..3, int]]
     idxTraitQ: array[NumTraits, int]
     idxTraitTier: array[NumTraits, array[1..3, int]]
@@ -116,8 +116,8 @@ proc carregarJulgadoraTernaria*(caminho: string): TernaryJudge =
   result.idxNumItems = lookupOrNeg1(result.vocab, "N:itens")
   result.idxNumCarry3 = lookupOrNeg1(result.vocab, "N:carry3")
   result.idxNumLevel = lookupOrNeg1(result.vocab, "N:nivel")
-  for c in 0..<NumComponents:
-    result.idxComp[c] = lookupOrNeg1(result.vocab, "I:" & ComponentCatalog[c])
+  for c in 0..<NumItems:
+    result.idxItem[c] = lookupOrNeg1(result.vocab, "I:" & ItemCatalog[c])
   for u in 0..<NumUnits:
     let cid = UnitCatalog[u].characterId
     for s in 1..3:
@@ -161,7 +161,7 @@ proc extrairFeatures(m: TernaryJudge, board: Board) =
   let lv = clamp(board.level, 0, MaxLevel)
   m.addFeat(m.idxLevel[lv], 1.0'f32)
 
-  var compCounts: array[NumComponents, int]
+  var itemCounts: array[NumItems, int]
   var seenUnit: array[NumUnits, bool]
   var traitCounts: array[NumTraits, int]
   var nUnidades = 0
@@ -185,15 +185,15 @@ proc extrairFeatures(m: TernaryJudge, board: Board) =
 
     for k in 0..<u.compCount:
       let c = u.components[k]
-      if c >= 0 and c < NumComponents:
-        inc compCounts[c]
+      if c >= 0 and c < NumItems:
+        inc itemCounts[c]
     totalItens += u.compCount
     if u.compCount >= 3:
       inc carries
 
-  for c in 0..<NumComponents:
-    if compCounts[c] > 0:
-      m.addFeat(m.idxComp[c], compCounts[c].float32)
+  for c in 0..<NumItems:
+    if itemCounts[c] > 0:
+      m.addFeat(m.idxItem[c], itemCounts[c].float32)
 
   for t in 0..<NumTraits:
     let n = traitCounts[t]

@@ -137,6 +137,7 @@ type
     players*: array[NumPlayers, PlayerResult]
 
 include tft_catalog_real
+include tft_items_real
 
 proc copiesForStar*(star: int): int {.inline.} =
   case star

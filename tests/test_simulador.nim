@@ -204,6 +204,19 @@ suite "Regras de TFT":
     let fB = forcaTernaria(bB)
     check fA != fB
 
+  test "Receitas reais de itens completos casam com vocabulario I:*":
+    ativarJulgadoraTernaria("pesos/pesos_ternario_512.bin")
+    check NumItems == 44
+    var matchedFull = 0
+    for i in NumComponents..<NumItems:
+      if gTernaryModel.vocab.hasKey("I:" & ItemCatalog[i]):
+        inc matchedFull
+    check matchedFull == NumItems - NumComponents
+    # Testa combinacao BFSword (0) + SparringGloves (7) -> item completo valido
+    let comb = ItemRecipe[0][7]
+    check comb >= NumComponents
+    check gTernaryModel.vocab.hasKey("I:" & ItemCatalog[comb])
+
   test "MBVM-DB: gravacao e leitura de 10 partidas em .mbvm8k2":
     createDir("trabalho")
     let dbPath = "trabalho/test_tft.mbvm8k2"

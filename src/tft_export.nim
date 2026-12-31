@@ -15,7 +15,7 @@ proc toDatasetJson*(res: MatchResult): string =
     for u in p.units:
       var itemsArr = newJArray()
       for k in 0..<u.compCount:
-        itemsArr.add(%ComponentCatalog[u.components[k]])
+        itemsArr.add(%ItemCatalog[u.components[k]])
       let def = UnitCatalog[u.unitId]
       unitsArr.add(%*{
         "character_id": def.characterId,

@@ -1,6 +1,6 @@
 ## Motor de simulacao offline de TFT (8 jogadores, economia, loja, pool e combate).
 
-import std/algorithm
+import std/[algorithm, math]
 import tft_rng, tft_types, tft_judge, tft_policy
 
 proc calcInterest*(gold: int): int {.inline.} =
@@ -82,7 +82,16 @@ proc rollShop*(pool: Pool, level: int, rng: var Rng): array[ShopSize, int] =
     result[slot] = uid
 
 proc addComponent(u: var UnitInstance, comp: int): bool {.inline.} =
-  if comp < 0 or comp >= NumComponents: return false
+  if comp < 0 or comp >= NumItems: return false
+  # Se for componente base e a unidade ja tiver outro componente base, combina no item completo real
+  if comp < NumComponents:
+    for i in 0..<u.compCount:
+      let prev = u.components[i]
+      if prev >= 0 and prev < NumComponents:
+        let combined = ItemRecipe[prev][comp]
+        if combined >= NumComponents:
+          u.components[i] = combined
+          return true
   if u.compCount >= MaxItemsPerUnit: return false
   u.components[u.compCount] = comp
   inc u.compCount
@@ -249,6 +258,26 @@ proc deployBestBoard*(p: var Player, judge: JudgeFn) =
         break
 
   p.lastPower = judge(Board(units: p.board, level: p.level))
+
+  # Ajuste guloso guiado pela julgadora: testa trocar as 2 unidades mais fracas
+  # do tabuleiro por unidades do banco para fechar sinergias reais.
+  if p.bench.len > 0 and p.board.len > 0:
+    let maxCheckBoard = min(2, p.board.len)
+    let maxCheckBench = min(4, p.bench.len)
+    for offset in 0..<maxCheckBoard:
+      let bIdx = p.board.len - 1 - offset
+      var bestBench = -1
+      var bestPower = p.lastPower
+      for k in 0..<maxCheckBench:
+        swap(p.board[bIdx], p.bench[k])
+        let pw = judge(Board(units: p.board, level: p.level))
+        swap(p.board[bIdx], p.bench[k])
+        if pw > bestPower + 1e-4:
+          bestPower = pw
+          bestBench = k
+      if bestBench >= 0:
+        swap(p.board[bIdx], p.bench[bestBench])
+        p.lastPower = bestPower
 
 proc evalShopBuyScore(p: Player, uid: int, judge: JudgeFn, pol: PolicyParams): float64 =
   let cost = UnitCatalog[uid].cost
@@ -428,14 +457,13 @@ proc simulateMatchWithPolicies*(seed: uint64, matchIndex: int,
       let b = aliveIds[pairIdx + 1]
       pairIdx += 2
 
-      let pa = players[a].lastPower * (0.94 + 0.12 * rng.nextFloat())
-      let pb = players[b].lastPower * (0.94 + 0.12 * rng.nextFloat())
-
-      let aWon = (pa > pb) or (pa == pb and rng.nextInt(2) == 0)
+      let diffAB = clamp(players[a].lastPower - players[b].lastPower, -20.0, 20.0)
+      let probA = 1.0 / (1.0 + exp(-diffAB))
+      let aWon = rng.nextFloat() < probA
       let winner = if aWon: a else: b
       let loser = if aWon: b else: a
       let winUnitsLeft = max(1, (if aWon: players[a].board.len else: players[b].board.len) -
-                                (if abs(pa - pb) < 4.0: max(1, players[loser].board.len - 1) else: players[loser].board.len div 2))
+                                (if abs(diffAB) < 0.8: max(1, players[loser].board.len - 1) else: players[loser].board.len div 2))
       let dmg = max(1, baseDmg + winUnitsLeft)
 
       players[winner].gold += 1
@@ -454,9 +482,9 @@ proc simulateMatchWithPolicies*(seed: uint64, matchIndex: int,
     if aliveCount mod 2 == 1:
       let solo = aliveIds[aliveCount - 1]
       let ghost = aliveIds[0]
-      let pa = players[solo].lastPower * (0.94 + 0.12 * rng.nextFloat())
-      let pb = players[ghost].lastPower * (0.94 + 0.12 * rng.nextFloat())
-      if pa >= pb:
+      let diffSG = clamp(players[solo].lastPower - players[ghost].lastPower, -20.0, 20.0)
+      let probS = 1.0 / (1.0 + exp(-diffSG))
+      if rng.nextFloat() < probS:
         players[solo].gold += 1
         inc players[solo].winStreak
         players[solo].lossStreak = 0

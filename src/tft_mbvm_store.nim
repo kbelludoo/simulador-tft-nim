@@ -29,7 +29,7 @@ proc salvarPartidasMbvm*(caminho: string, partidas: openArray[MatchResult]) =
         let cid = UnitCatalog[u.unitId].characterId
         fields.add("U:" & cid & ":" & $u.star)
         for k in 0..<u.compCount:
-          fields.add("I:" & ComponentCatalog[u.components[k]])
+          fields.add("I:" & ItemCatalog[u.components[k]])
       for t in p.traits:
         if t.tierCurrent > 0:
           fields.add("T:" & t.name & ":" & $t.tierCurrent)

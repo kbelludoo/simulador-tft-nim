@@ -56,7 +56,12 @@ proc forcaRegraFixa*(board: Board): float64 {.nimcall.} =
     if u.unitId < 0 or u.unitId >= NumUnits:
       continue
     let def = UnitCatalog[u.unitId]
-    let compBonus = 1.0 + 0.10 * float64(u.compCount)
+    var compBonus = 1.0
+    for k in 0..<u.compCount:
+      if u.components[k] >= NumComponents:
+        compBonus += 0.25
+      else:
+        compBonus += 0.10
     total += float64(def.cost) * starMultiplier(u.star) * compBonus
     if not seen[u.unitId]:
       seen[u.unitId] = true
