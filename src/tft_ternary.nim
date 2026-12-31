@@ -14,6 +14,9 @@ type
     b2*: array[2, float32]
     w1*: seq[int8]   ## shape: [oculto * entrada], valores em {-1, 0, +1}
     w2*: seq[int8]   ## shape: [2 * oculto], valores em {-1, 0, +1}
+    w1T: seq[float32]   ## transposta pre-escalada [entrada * oculto] para entrada esparsa sem branches
+    w2Ef0: seq[float32] ## cabeca 0 pre-escalada [oculto]
+    accBuf: seq[float32]
     vocab*: Table[string, int]
     vocabLen*: int
     # Indices pre-computados para evitar alocacao de string no hot path
@@ -121,8 +124,23 @@ proc carregarJulgadoraTernaria*(caminho: string): TernaryJudge =
       result.idxTraitTier[t][tier] = lookupOrNeg1(result.vocab, "T:" & tn & ":" & $tier)
 
   result.ocultoBuf = newSeq[float32](h)
+  result.accBuf = newSeq[float32](h)
   result.featIdx = newSeqOfCap[int](64)
   result.featVal = newSeqOfCap[float32](64)
+
+  # Pre-calcula w1 transposta [entrada * oculto] ja multiplicada por escala1[linha]
+  result.w1T = newSeq[float32](d * h)
+  for linha in 0..<h:
+    let sc = result.escala1[linha]
+    let rowBase = linha * d
+    for col in 0..<d:
+      result.w1T[col * h + linha] = result.w1[rowBase + col].float32 * sc
+
+  # Pre-calcula cabeca 0 de w2 ja multiplicada por escala2[0]
+  result.w2Ef0 = newSeq[float32](h)
+  let sc2 = result.escala2[0]
+  for linha in 0..<h:
+    result.w2Ef0[linha] = result.w2[linha].float32 * sc2
 
 proc addFeat(m: var TernaryJudge, idx: int, val: float32) {.inline.} =
   if idx >= 0 and idx < m.entrada:
@@ -192,32 +210,24 @@ proc extrairFeatures(m: var TernaryJudge, board: Board) =
 proc avaliarTabuleiro*(m: var TernaryJudge, board: Board): float64 =
   extrairFeatures(m, board)
 
-  let d = m.entrada
   let h = m.oculto
   let nFeat = m.featIdx.len
 
-  # Camada 1: oculto[linha] = tanh(b1[linha] + escala1[linha] * sum(w1 * val))
-  for linha in 0..<h:
-    let base = linha * d
-    var acc = 0.0'f32
-    for k in 0..<nFeat:
-      let w = m.w1[base + m.featIdx[k]]
-      if w == 1'i8:
-        acc += m.featVal[k]
-      elif w == -1'i8:
-        acc -= m.featVal[k]
-    let soma = m.b1[linha] + m.escala1[linha] * acc
-    m.ocultoBuf[linha] = tanh(soma.float64).float32
+  # Inicializa acumuladores com b1
+  copyMem(addr m.accBuf[0], addr m.b1[0], h * sizeof(float32))
+
+  # Camada 1 esparsa com w1T [entrada * oculto]: acesso contiguo e zero branches
+  for k in 0..<nFeat:
+    let v = m.featVal[k]
+    let base = m.featIdx[k] * h
+    for linha in 0..<h:
+      m.accBuf[linha] += m.w1T[base + linha] * v
 
   # Camada 2 (cabeca 0 = score de forca no lobby)
-  var acc2 = 0.0'f32
+  var total = m.b2[0]
   for linha in 0..<h:
-    let w = m.w2[linha]
-    if w == 1'i8:
-      acc2 += m.ocultoBuf[linha]
-    elif w == -1'i8:
-      acc2 -= m.ocultoBuf[linha]
-  (m.b2[0] + m.escala2[0] * acc2).float64
+    total += m.w2Ef0[linha] * tanh(m.accBuf[linha].float64).float32
+  total.float64
 
 proc ativarJulgadoraTernaria*(caminho: string) =
   gTernaryModel = carregarJulgadoraTernaria(caminho)

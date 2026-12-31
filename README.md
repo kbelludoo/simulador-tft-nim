@@ -49,18 +49,14 @@ nim c -d:release --mm:orc -o:kaggle_runner.exe kaggle_runner.nim
 # Listar kernels da conta
 .\kaggle_runner.exe --cmd:listar
 
-# Gerar kaggle_job/ (kernel-metadata.json + treinar_julgadora.py)
-.\kaggle_runner.exe --cmd:preparar
-
-# Enviar para rodar na GPU do Kaggle
-.\kaggle_runner.exe --cmd:push
-
 # Consultar status
 .\kaggle_runner.exe --cmd:status
 
-# Baixar pesos gerados para pesos/
+# Baixar saidas geradas para pesos/
 .\kaggle_runner.exe --cmd:baixar
 ```
+
+*(O repositório é 100% Nim puro — o treino oficial da julgadora ternária está em `treino/treinar.nim`.)*
 
 ## Armazenamento nativo em `mbvm-db` (`.mbvm8k2`)
 O simulador inclui o codec binário `mbvm8k2` + grafo CSR em `src/mbvm/` e o adaptador `src/tft_mbvm_store.nim`:
