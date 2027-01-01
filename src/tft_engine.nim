@@ -345,6 +345,12 @@ proc playPlanningPhase(p: var Player, pool: var Pool, rng: var Rng, round: int,
       for s in 0..<ShopSize:
         let uid = p.shop[s]
         if uid < 0: continue
+        # A loja nao reserva copias no pool. Depois de uma compra, uma
+        # duplicata pode estar esgotada; descarte-a antes de pontuar,
+        # sem encerrar as compras das outras cartas disponiveis.
+        if uid >= NumUnits or pool.remaining[uid] <= 0:
+          p.shop[s] = -1
+          continue
         let cost = UnitCatalog[uid].cost
         if p.gold < cost: continue
         let willUpgrade = p.countCopies(uid, 1) >= 2
