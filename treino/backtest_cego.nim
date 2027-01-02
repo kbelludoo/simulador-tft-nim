@@ -299,11 +299,15 @@ proc carregarNovas(cachePath: string, seenOld: HashSet[string], statsMap: Table[
       result.lobbies.add(lob)
 
 proc avaliar(s0, s1: seq[array[8, float64]], lobbies: seq[BacktestLobby], filterRegion = ""): Metricas =
+  if s0.len != lobbies.len or s1.len != lobbies.len:
+    raise newException(ValueError, "Quantidade de scores e lobbies inconsistente")
   var acertos, pares, acertosNv, paresNv, somaMae, nBoards = 0.0
   var aucPairs = newSeqOfCap[AucEntry](lobbies.len * 8)
   for li, lob in lobbies:
     if filterRegion.len > 0 and lob.region != filterRegion:
       continue
+    requireFiniteScores(s0[li])
+    requireFiniteScores(s1[li])
     var placements: array[8, int]
     for i in 0..7:
       placements[i] = lob.boards[i].placement

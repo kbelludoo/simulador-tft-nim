@@ -89,3 +89,24 @@ suite "Trainer ranking metrics":
     check empty.aucTop4 == 0.5
     expect ValueError:
       discard avaliar(@[], @[makeLobby()])
+
+  test "nonfinite predictions fail closed in both report and checkpoint paths":
+    let lobby = @[makeLobby()]
+    let finiteScores = [8.0,7.0,6.0,5.0,4.0,3.0,2.0,1.0]
+    for invalid in [NaN, Inf, NegInf]:
+      for slot in 0..7:
+        var bad = finiteScores
+        bad[slot] = invalid
+        expect ValueError:
+          discard avaliar(@[bad], lobby)
+        expect ValueError:
+          discard avaliar(@[bad], lobby, relatorio = false)
+        expect ValueError:
+          discard avaliar(@[finiteScores], lobby, forcasTop4 = @[bad])
+        expect ValueError:
+          discard placementErrorSum(bad,[1,2,3,4,5,6,7,8])
+      for order in 0..1:
+        var entries: seq[AucEntry] = if order == 0:
+          @[(invalid,true),(0.0,false)] else: @[(0.0,false),(invalid,true)]
+        expect ValueError:
+          discard rankAuc(entries)
