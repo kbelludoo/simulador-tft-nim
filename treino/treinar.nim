@@ -301,6 +301,9 @@ proc avaliar(forcas: seq[array[8, float64]], lobbies: seq[Lobby],
   if relatorio:
     aucPairs = newSeqOfCap[AucEntry](lobbies.len * 8)
   for li, lobby in lobbies:
+    # The pair-only checkpoint path must reject invalid predictions too.
+    requireFiniteScores(forcas[li])
+    if forcasTop4.len > 0: requireFiniteScores(forcasTop4[li])
     if relatorio:
       var placements: array[8, int]
       for b in 0 .. 7:

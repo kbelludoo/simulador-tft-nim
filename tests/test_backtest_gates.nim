@@ -65,3 +65,23 @@ suite "Blind backtest metric gates":
     syntheticCache(oldPath,@["old",""])
     expect ValueError:
       discard lerMatchIds(oldPath)
+
+  test "nonfinite scores and shape mismatches cannot produce a blind report":
+    var lobby: BacktestLobby
+    for i in 0..7:
+      lobby.boards[i] = BacktestBoard(placement:i+1,nivel:5)
+    let finiteScores = [8.0,7.0,6.0,5.0,4.0,3.0,2.0,1.0]
+    for invalid in [NaN, Inf, NegInf]:
+      for slot in 0..7:
+        var bad = finiteScores
+        bad[slot] = invalid
+        expect ValueError:
+          discard avaliar(@[bad], @[finiteScores], @[lobby])
+        expect ValueError:
+          discard avaliar(@[finiteScores], @[bad], @[lobby])
+    expect ValueError:
+      discard avaliar(@[], @[finiteScores], @[lobby])
+    expect ValueError:
+      discard avaliar(@[finiteScores], @[], @[lobby])
+    expect ValueError:
+      discard avaliar(@[finiteScores,finiteScores], @[finiteScores], @[lobby])
