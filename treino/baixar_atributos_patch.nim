@@ -1,9 +1,13 @@
-## Extrai atributos reais de campeoes do Set 19 do CommunityDragon (100% Nim puro)
+## Extrai atributos reais de campeoes do Set 19 do CommunityDragon (entrada local; sem rede)
 ## e gera:
 ##   - dados/atributos_set_real.json (editavel em futuros patches)
 ##   - src/tft_stats_real.nim (const UnitStatsCatalog alinhado a UnitCatalog)
+## Uso (novo): baixar_atributos_patch --patch ID --input ARQ.json
+## Apenas arquivo local. ID e declaracao do operador, nao prova do patch;
+## source_sha1/catalog_sha1 identificam os bytes lidos (nao autenticacao).
 
-import std/[json, os, osproc, strformat, strutils, tables]
+import std/[json, math, os, sha1, strformat, strutils, tables]
+import ../src/tft_types
 
 type
   ChampStats = object
@@ -17,18 +21,32 @@ type
     range: float64
     maxMana: float64
     real: bool
+    fallbackFields: seq[string]
 
 proc normKey(s: string): string =
   s.toLowerAscii().replace("_", "").replace(" ", "")
 
-proc jsonFloat(node: JsonNode, key: string, defaultVal: float64): float64 =
-  if node.isNil or node.kind != JObject or not node.hasKey(key):
-    return defaultVal
-  let v = node[key]
-  case v.kind
-  of JFloat: v.getFloat()
-  of JInt: v.getInt().float64
-  else: defaultVal
+proc jsonFloat(node: JsonNode, key: string, defaultVal: float64,
+               missing: var seq[string]): float64 =
+  var valid = false
+  if not node.isNil and node.kind == JObject and node.hasKey(key):
+    let v = node[key]
+    if v.kind in {JFloat, JInt}:
+      result = v.getFloat()
+      valid = classify(result) notin {fcNan, fcInf, fcNegInf}
+      if key in ["hp", "attackSpeed", "range"]: valid = valid and result > 0
+      elif key in ["damage", "mana"]: valid = valid and result >= 0
+      # A finite float64 can still overflow when converted for inference.
+      valid = valid and classify(result.float32) notin {fcNan, fcInf, fcNegInf}
+      if key in ["hp", "attackSpeed", "range"]:
+        valid = valid and result.float32 > 0
+      if valid: return result
+  missing.add(key)
+  result = defaultVal
+
+proc nimFloat(v: float64): string =
+  ## 10 significant digits suffice to roundtrip a float32; no fixed rounding.
+  formatFloat(v.float32.float64, ffScientific, 9) & "'f32"
 
 proc fallbackStats(cost: int): ChampStats =
   case cost
@@ -40,21 +58,28 @@ proc fallbackStats(cost: int): ChampStats =
 
 proc main() =
   let catPath = "dados/catalogo_set_real.json"
-  var cdPath = "trabalho/cdragon_en_us.json"
-  if not fileExists(cdPath):
-    if fileExists("trabalho/cdragon_tft.json"):
-      cdPath = "trabalho/cdragon_tft.json"
-    else:
-      createDir("trabalho")
-      echo "Baixando CommunityDragon en_us.json..."
-      let rc = execCmd("curl.exe -sSL -o trabalho/cdragon_en_us.json https://raw.communitydragon.org/latest/cdragon/tft/en_us.json")
-      if rc != 0 or not fileExists(cdPath):
-        quit("Falha ao baixar CommunityDragon (exit code " & $rc & ").")
-
+  var cdPath, patch: string
+  var arg = 1
+  while arg <= paramCount():
+    if arg == paramCount(): quit("Uso: baixar_atributos_patch --patch ID --input ARQ.json")
+    case paramStr(arg)
+    of "--patch": patch = paramStr(arg + 1)
+    of "--input": cdPath = paramStr(arg + 1)
+    else: quit("Uso: baixar_atributos_patch --patch ID --input ARQ.json")
+    arg += 2
+  if patch.len == 0 or "latest" in patch.toLowerAscii() or
+      not patch.allCharsInSet({'a'..'z', 'A'..'Z', '0'..'9', '.', '_', '-'}):
+    quit("ERRO: informe identidade explicita de patch (nao latest).")
+  if cdPath.len == 0 or not fileExists(cdPath):
+    quit("ERRO: informe arquivo local --input; nenhum download automatico.")
   echo &"Lendo catalogo: {catPath}"
   echo &"Lendo CommunityDragon: {cdPath}"
-  let cat = parseJson(readFile(catPath))
-  let cd = parseJson(readFile(cdPath))
+  let catRaw = readFile(catPath)
+  let cat = parseJson(catRaw)
+  let cdRaw = readFile(cdPath)
+  let cd = parseJson(cdRaw)
+  let sourceSha1 = $secureHash(cdRaw)
+  let catalogSha1 = $secureHash(catRaw)
 
   if not cd.hasKey("sets") or not cd["sets"].hasKey("19") or not cd["sets"]["19"].hasKey("champions"):
     quit("ERRO: CommunityDragon nao possui sets[\"19\"][\"champions\"].")
@@ -68,17 +93,30 @@ proc main() =
       continue
     let api = ch["apiName"].getStr()
     if api.len == 0: continue
-    byExact[api] = ch
-    byLower[api.toLowerAscii()] = ch
-    byNorm[normKey(api)] = ch
+    # Duplicate aliases are ambiguous; never substitute the last seen champion.
+    template indexUnique(tab: untyped, key: string) =
+      if tab.hasKey(key): tab[key] = nil
+      else: tab[key] = ch
+    indexUnique(byExact, api)
+    indexUnique(byLower, api.toLowerAscii())
+    indexUnique(byNorm, normKey(api))
 
   var allStats: seq[ChampStats] = @[]
   var realCount = 0
   var fallbackList: seq[string] = @[]
 
+  # Runtime indexes UnitStatsCatalog with UnitCatalog ids, not input JSON order.
+  var catalogCosts = initTable[string, int]()
   for u in cat["units"]:
     let cid = u["character_id"].getStr()
-    let cost = u["cost"].getInt()
+    if catalogCosts.hasKey(cid): quit("ERRO: unidade duplicada no catalogo: " & cid)
+    catalogCosts[cid] = u["cost"].getInt()
+  if catalogCosts.len != NumUnits: quit("ERRO: tamanho do catalogo nao coincide com UnitCatalog.")
+  for i, u in UnitCatalog:
+    let cid = u.characterId
+    let cost = u.cost
+    if u.id != i or catalogCosts.getOrDefault(cid, -1) != cost:
+      quit("ERRO: identidade/custo diverge de UnitCatalog: " & cid)
     var ch: JsonNode = nil
     if byExact.hasKey(cid): ch = byExact[cid]
     elif byLower.hasKey(cid.toLowerAscii()): ch = byLower[cid.toLowerAscii()]
@@ -87,13 +125,14 @@ proc main() =
     if not ch.isNil and ch.hasKey("stats") and ch["stats"].kind == JObject:
       let st = ch["stats"]
       let fb = fallbackStats(cost)
-      let hp = jsonFloat(st, "hp", fb.hp)
-      let dmg = jsonFloat(st, "damage", fb.damage)
-      let armor = jsonFloat(st, "armor", fb.armor)
-      let mr = jsonFloat(st, "magicResist", fb.magicResist)
-      let aspd = jsonFloat(st, "attackSpeed", fb.attackSpeed)
-      let rng = jsonFloat(st, "range", fb.range)
-      let mana = jsonFloat(st, "mana", fb.maxMana)
+      var missing: seq[string]
+      let hp = jsonFloat(st, "hp", fb.hp, missing)
+      let dmg = jsonFloat(st, "damage", fb.damage, missing)
+      let armor = jsonFloat(st, "armor", fb.armor, missing)
+      let mr = jsonFloat(st, "magicResist", fb.magicResist, missing)
+      let aspd = jsonFloat(st, "attackSpeed", fb.attackSpeed, missing)
+      let rng = jsonFloat(st, "range", fb.range, missing)
+      let mana = jsonFloat(st, "mana", fb.maxMana, missing)
       allStats.add ChampStats(
         characterId: cid,
         cost: cost,
@@ -104,12 +143,15 @@ proc main() =
         attackSpeed: aspd,
         range: rng,
         maxMana: mana,
-        real: true
+        real: missing.len == 0,
+        fallbackFields: missing
       )
-      inc realCount
+      if missing.len == 0: inc realCount
+      else: fallbackList.add(cid)
     else:
       var fb = fallbackStats(cost)
       fb.characterId = cid
+      fb.fallbackFields = @["hp", "damage", "armor", "magicResist", "attackSpeed", "range", "mana"]
       allStats.add fb
       fallbackList.add(cid)
 
@@ -125,7 +167,10 @@ proc main() =
 
   # Grava dados/atributos_set_real.json
   var jRoot = newJObject()
-  jRoot["source"] = %cdPath
+  jRoot["source"] = %extractFilename(cdPath)
+  jRoot["patch_declared"] = %patch
+  jRoot["source_sha1"] = %sourceSha1
+  jRoot["catalog_sha1"] = %catalogSha1
   jRoot["set"] = %"19"
   jRoot["total_units"] = %total
   jRoot["real_units"] = %realCount
@@ -142,6 +187,7 @@ proc main() =
     ju["range"] = %s.range
     ju["maxMana"] = %s.maxMana
     ju["real"] = %s.real
+    ju["fallback_fields"] = %s.fallbackFields
     jUnits.add(ju)
   jRoot["units"] = jUnits
   writeFile("dados/atributos_set_real.json", jRoot.pretty(2) & "\n")
@@ -162,10 +208,12 @@ proc main() =
   nim.add("    attackSpeed*: float32\n")
   nim.add("    range*: float32\n")
   nim.add("    maxMana*: float32\n\n")
+  nim.add("const UnitStatsPatchDeclared* = " & patch.escape() & "\n")
+  nim.add("const UnitStatsSourceSha1* = " & sourceSha1.escape() & "\n")
   nim.add("const UnitStatsCatalog*: array[NumUnits, UnitStats] = [\n")
   for i, s in allStats:
     let sep = if i + 1 < allStats.len: "," else: ""
-    nim.add(&"  UnitStats(cost: {s.cost}, hp: {s.hp:.1f}'f32, damage: {s.damage:.1f}'f32, armor: {s.armor:.1f}'f32, magicResist: {s.magicResist:.1f}'f32, attackSpeed: {s.attackSpeed:.4f}'f32, range: {s.range:.1f}'f32, maxMana: {s.maxMana:.1f}'f32){sep} # {i}: {s.characterId}\n")
+    nim.add(&"  UnitStats(cost: {s.cost}, hp: {nimFloat(s.hp)}, damage: {nimFloat(s.damage)}, armor: {nimFloat(s.armor)}, magicResist: {nimFloat(s.magicResist)}, attackSpeed: {nimFloat(s.attackSpeed)}, range: {nimFloat(s.range)}, maxMana: {nimFloat(s.maxMana)}){sep} # {i}: {s.characterId}\n")
   nim.add("]\n")
   writeFile("src/tft_stats_real.nim", nim)
   echo "Gravado: src/tft_stats_real.nim"
