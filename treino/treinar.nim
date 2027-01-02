@@ -15,7 +15,7 @@
 ## e no teste. Vocabulário montado só com o treino.
 
 import std/[algorithm, json, math, os, sets, strformat, strutils, tables, times]
-import extrator
+import extrator, metricas_ranking
 
 # ---------- aleatório com semente fixa ----------
 type Rng = object
@@ -154,8 +154,8 @@ type Metricas = object
   aucTop4: float64
   maeColocacao: float64
 
-proc avaliar(forcas: seq[array[8, float64]],
-             lobbies: seq[Lobby]): Metricas
+proc avaliar(forcas: seq[array[8, float64]], lobbies: seq[Lobby],
+             relatorio = true, forcasTop4: seq[array[8, float64]] = @[]): Metricas
 proc forcasRede(r: Rede, lobbies: seq[Lobby],
                 cabeca: int): seq[array[8, float64]]
 
@@ -265,7 +265,7 @@ proc treinar(r: var Rede, lobbies, validacao: seq[Lobby], epocas: int,
       inicio = fim
     result.perda = perdaTotal / max(paresTotal, 1).float64
     if validacao.len > 0:
-      let val = avaliar(forcasRede(r, validacao, 0), validacao)
+      let val = avaliar(forcasRede(r, validacao, 0), validacao, relatorio = false)
       if val.paresAcerto > melhorVal:
         melhorVal = val.paresAcerto
         result.melhorEpoca = epoca
@@ -286,24 +286,29 @@ proc treinar(r: var Rede, lobbies, validacao: seq[Lobby], epocas: int,
     r.b2 = copiaB2
 
 # ---------- avaliação ----------
-proc avaliar(forcas: seq[array[8, float64]],
-             lobbies: seq[Lobby]): Metricas =
+proc avaliar(forcas: seq[array[8, float64]], lobbies: seq[Lobby],
+             relatorio: bool, forcasTop4: seq[array[8, float64]]): Metricas =
+  ## A validação de checkpoint precisa apenas da acurácia dos pares.
+  ## No relatório, use a cabeça top4 separada, sem repetir toda a avaliação.
+  if forcas.len != lobbies.len or
+      (forcasTop4.len != 0 and forcasTop4.len != lobbies.len):
+    raise newException(ValueError, "Quantidade de scores e lobbies inconsistente")
   var acertos, pares = 0.0
   var acertosNivel, paresNivel = 0.0
   var erroColocacao = 0.0
   var nBoards = 0
-  var positivos, negativos: seq[float64] = @[]
+  var aucPairs: seq[AucEntry] = @[]
+  if relatorio:
+    aucPairs = newSeqOfCap[AucEntry](lobbies.len * 8)
   for li, lobby in lobbies:
-    # Colocação prevista = posição no ranking de força do lobby.
-    var ordem = @[0, 1, 2, 3, 4, 5, 6, 7]
-    ordem.sort(proc(a, b: int): int = cmp(forcas[li][b], forcas[li][a]))
-    var prevista: array[8, int]
-    for pos, b in ordem: prevista[b] = pos + 1
-    for b in 0 .. 7:
-      erroColocacao += abs(prevista[b] - lobby[b].placement).float64
-      inc nBoards
-      if lobby[b].placement <= 4: positivos.add forcas[li][b]
-      else: negativos.add forcas[li][b]
+    if relatorio:
+      var placements: array[8, int]
+      for b in 0 .. 7:
+        placements[b] = lobby[b].placement
+        let score = if forcasTop4.len > 0: forcasTop4[li][b] else: forcas[li][b]
+        aucPairs.add((score: score, positive: placements[b] <= 4))
+      erroColocacao += placementErrorSum(forcas[li], placements)
+      nBoards += 8
     for a in 0 .. 7:
       for b in 0 .. 7:
         if lobby[a].placement < lobby[b].placement:
@@ -315,16 +320,12 @@ proc avaliar(forcas: seq[array[8, float64]],
           if lobby[a].nivel == lobby[b].nivel:
             paresNivel += 1.0
             acertosNivel += acertou
-  result.paresAcerto = acertos / pares
+  result.paresAcerto = if pares > 0: acertos / pares else: 0.0
   result.paresMesmoNivel = if paresNivel > 0: acertosNivel / paresNivel else: 0.0
   result.nParesMesmoNivel = int(paresNivel)
-  result.maeColocacao = erroColocacao / nBoards.float64
-  var vitorias = 0.0
-  for p in positivos:
-    for n in negativos:
-      if p > n: vitorias += 1.0
-      elif p == n: vitorias += 0.5
-  result.aucTop4 = vitorias / (positivos.len * negativos.len).float64
+  if relatorio:
+    result.maeColocacao = if nBoards > 0: erroColocacao / nBoards.float64 else: 0.0
+    result.aucTop4 = rankAuc(aucPairs)
 
 proc forcasRede(r: Rede, lobbies: seq[Lobby],
                 cabeca: int): seq[array[8, float64]] =
@@ -379,7 +380,7 @@ proc salvarPesos(r: Rede, vocab: Table[string, int], caminho: string) =
   writeFile(caminho, $cabecalho & "\n" & empacotarTernario(r))
 
 # ---------- programa ----------
-when isMainModule:
+when isMainModule and not defined(trainerTestInclude):
   var dirDataset = "../dataset/partidas"
   var dirSaida = "."
   var epocas = 30
@@ -477,9 +478,9 @@ when isMainModule:
     let perdaT = resultado.perda
     let segundosTreino = epochTime() - inicioTreino
 
-    let mT = avaliar(forcasRede(ternaria, lobbiesTeste, 0), lobbiesTeste)
-    let aucT = avaliar(forcasRede(ternaria, lobbiesTeste, 1),
-                       lobbiesTeste).aucTop4
+    let mT = avaliar(forcasRede(ternaria, lobbiesTeste, 0), lobbiesTeste,
+                     forcasTop4 = forcasRede(ternaria, lobbiesTeste, 1))
+    let aucT = mT.aucTop4
 
     let caminhoPesos = dirSaida / &"pesos_ternario_{h}.bin"
     ternaria.salvarPesos(vocab, caminhoPesos)

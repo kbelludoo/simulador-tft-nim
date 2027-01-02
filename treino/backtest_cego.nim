@@ -3,6 +3,7 @@
 ## cronologia nem corpus de treino de cada modelo sem manifesto.
 
 import std/[algorithm, json, math, os, sets, streams, strformat, strutils, tables, times]
+import metricas_ranking
 
 type
   UnitAttr = object
@@ -299,30 +300,16 @@ proc carregarNovas(cachePath: string, seenOld: HashSet[string], statsMap: Table[
 
 proc avaliar(s0, s1: seq[array[8, float64]], lobbies: seq[BacktestLobby], filterRegion = ""): Metricas =
   var acertos, pares, acertosNv, paresNv, somaMae, nBoards = 0.0
-  var aucPairs = newSeqOfCap[(float64, int)](lobbies.len * 8)
+  var aucPairs = newSeqOfCap[AucEntry](lobbies.len * 8)
   for li, lob in lobbies:
     if filterRegion.len > 0 and lob.region != filterRegion:
       continue
-    var order: array[8, int] = [0, 1, 2, 3, 4, 5, 6, 7]
-    for i in 0..6:
-      for j in (i + 1)..7:
-        if s0[li][order[j]] > s0[li][order[i]]:
-          swap(order[i], order[j])
-    # Equal predictions do not determine a ranking. Report the expected
-    # absolute placement error over every tied position, not slot order.
-    var first = 0
-    while first < 8:
-      var last = first + 1
-      while last < 8 and s0[li][order[last]] == s0[li][order[first]]:
-        inc last
-      for pos in first..<last:
-        let bi = order[pos]
-        for rank in first..<last:
-          somaMae += abs((rank + 1).float64 - lob.boards[bi].placement.float64) /
-                     (last - first).float64
-        nBoards += 1.0
-        aucPairs.add((s1[li][bi], if lob.boards[bi].placement <= 4: 1 else: 0))
-      first = last
+    var placements: array[8, int]
+    for i in 0..7:
+      placements[i] = lob.boards[i].placement
+      aucPairs.add((score: s1[li][i], positive: placements[i] <= 4))
+    somaMae += placementErrorSum(s0[li], placements)
+    nBoards += 8.0
     for i in 0..6:
       for j in (i + 1)..7:
         if lob.boards[i].placement == lob.boards[j].placement: continue
@@ -343,25 +330,7 @@ proc avaliar(s0, s1: seq[array[8, float64]], lobbies: seq[BacktestLobby], filter
   result.paresAcerto = if pares > 0: acertos / pares else: 0.0
   result.paresMesmoNivel = if paresNv > 0: acertosNv / paresNv else: 0.0
   result.maeColocacao = if nBoards > 0: somaMae / nBoards else: 0.0
-  # AUC exato O(N log N)
-  aucPairs.sort(proc(a, b: (float64, int)): int = cmp(a[0], b[0]))
-  var rankSumPos = 0.0
-  var nPos = 0.0
-  var nNeg = 0.0
-  var idx = 0
-  while idx < aucPairs.len:
-    var j = idx
-    while j < aucPairs.len and aucPairs[j][0] == aucPairs[idx][0]:
-      inc j
-    let avgRank = 0.5 * ((idx + 1).float64 + j.float64)
-    for k in idx..<j:
-      if aucPairs[k][1] == 1:
-        rankSumPos += avgRank
-        nPos += 1.0
-      else:
-        nNeg += 1.0
-    idx = j
-  result.aucTop4 = if nPos > 0 and nNeg > 0: (rankSumPos - nPos * (nPos + 1.0) * 0.5) / (nPos * nNeg) else: 0.5
+  result.aucTop4 = rankAuc(aucPairs)
 
 proc evalEnsemble(paths: seq[string], vocab: seq[string], lobbies: seq[BacktestLobby]): tuple[s0, s1: seq[array[8, float64]]] =
   result.s0 = newSeq[array[8, float64]](lobbies.len)

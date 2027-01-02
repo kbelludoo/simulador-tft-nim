@@ -3,7 +3,7 @@
 
 import std/[algorithm, json, math, os, sets, streams, strformat, strutils, tables, times]
 import ../src/gpu/opencl_wrapper
-import extrator
+import extrator, metricas_ranking
 
 const
   BatchLobbies = 64
@@ -170,27 +170,31 @@ proc quantizarLinhaCpu(w: openArray[float32], inicio, n: int,
     let q = clamp(round(w[inicio + i] / escala), -1.0'f32, 1.0'f32)
     destino[inicio + i] = q * escala
 
-proc avaliar(forcas: seq[array[8, float64]], lobbies: seq[Lobby]): Metricas =
+proc avaliar(forcas: seq[array[8, float64]], lobbies: seq[Lobby],
+             relatorio = true, forcasTop4: seq[array[8, float64]] = @[]): Metricas =
+  ## A validação de checkpoint precisa apenas da acurácia dos pares.
+  ## No relatório, use a cabeça top4 separada, sem repetir toda a avaliação.
+  if forcas.len != lobbies.len or
+      (forcasTop4.len != 0 and forcasTop4.len != lobbies.len):
+    raise newException(ValueError, "Quantidade de scores e lobbies inconsistente")
   var acertos, pares = 0.0
   var acertosNivel, paresNivel = 0.0
   var erroColocacao = 0.0
   var nBoards = 0
-  var scores = newSeqOfCap[tuple[score: float64, pos: bool]](lobbies.len * 8)
-  var nPos = 0
-  var nNeg = 0
+  var aucPairs: seq[AucEntry] = @[]
+  if relatorio:
+    aucPairs = newSeqOfCap[AucEntry](lobbies.len * 8)
   for li, lobby in lobbies:
-    var ordem = [0, 1, 2, 3, 4, 5, 6, 7]
-    ordem.sort(proc(a, b: int): int = cmp(forcas[li][b], forcas[li][a]))
-    var prevista: array[8, int]
-    for pos, b in ordem: prevista[b] = pos + 1
-    for b in 0..7:
-      erroColocacao += abs(prevista[b] - lobby[b].placement).float64
-      inc nBoards
-      let isPos = lobby[b].placement <= 4
-      scores.add((forcas[li][b], isPos))
-      if isPos: inc nPos else: inc nNeg
-    for a in 0..7:
-      for b in 0..7:
+    if relatorio:
+      var placements: array[8, int]
+      for b in 0 .. 7:
+        placements[b] = lobby[b].placement
+        let score = if forcasTop4.len > 0: forcasTop4[li][b] else: forcas[li][b]
+        aucPairs.add((score: score, positive: placements[b] <= 4))
+      erroColocacao += placementErrorSum(forcas[li], placements)
+      nBoards += 8
+    for a in 0 .. 7:
+      for b in 0 .. 7:
         if lobby[a].placement < lobby[b].placement:
           pares += 1.0
           let acertou = if forcas[li][a] > forcas[li][b]: 1.0
@@ -200,26 +204,12 @@ proc avaliar(forcas: seq[array[8, float64]], lobbies: seq[Lobby]): Metricas =
           if lobby[a].nivel == lobby[b].nivel:
             paresNivel += 1.0
             acertosNivel += acertou
-  result.paresAcerto = acertos / pares
+  result.paresAcerto = if pares > 0: acertos / pares else: 0.0
   result.paresMesmoNivel = if paresNivel > 0: acertosNivel / paresNivel else: 0.0
   result.nParesMesmoNivel = int(paresNivel)
-  result.maeColocacao = erroColocacao / nBoards.float64
-
-  # AUC O(N log N) via Mann-Whitney U com tratamento exato de empates
-  scores.sort(proc(a, b: tuple[score: float64, pos: bool]): int = cmp(a.score, b.score))
-  var rankSumPos = 0.0
-  var i = 0
-  while i < scores.len:
-    var j = i + 1
-    while j < scores.len and scores[j].score == scores[i].score:
-      inc j
-    let avgRank = 0.5 * (float64(i + 1) + float64(j))
-    for k in i..<j:
-      if scores[k].pos:
-        rankSumPos += avgRank
-    i = j
-  let u = rankSumPos - float64(nPos) * float64(nPos + 1) * 0.5
-  result.aucTop4 = if nPos > 0 and nNeg > 0: u / (float64(nPos) * float64(nNeg)) else: 0.5
+  if relatorio:
+    result.maeColocacao = if nBoards > 0: erroColocacao / nBoards.float64 else: 0.0
+    result.aucTop4 = rankAuc(aucPairs)
 
 proc fastTanhEval(x: float32): float32 {.inline.} =
   let xc = if x < -3.0'f32: -3.0'f32 elif x > 3.0'f32: 3.0'f32 else: x
@@ -583,7 +573,7 @@ proc treinarGpu(g: var GpuCtx, d, h: int, lobbies, validacao: seq[Lobby],
     discard clEnqueueReadBuffer(g.queue, bufB2, 1, 0, b2Bytes, addr b2[0], 0, nil, nil)
 
     if validacao.len > 0:
-      let val = avaliar(forcasRedeCpu(d, h, w1, b1, w2, b2, validacao, 0), validacao)
+      let val = avaliar(forcasRedeCpu(d, h, w1, b1, w2, b2, validacao, 0), validacao, relatorio = false)
       if val.paresAcerto > melhorVal:
         melhorVal = val.paresAcerto
         result.melhorEpoca = epoca
@@ -965,8 +955,8 @@ proc main() =
           sumForcas0[li][b] += f0[li][b]
           sumForcas1[li][b] += f1[li][b]
 
-      let mT = avaliar(f0, lobbiesTeste)
-      let aucT = avaliar(f1, lobbiesTeste).aucTop4
+      let mT = avaliar(f0, lobbiesTeste, forcasTop4 = f1)
+      let aucT = mT.aucTop4
       let suffix = if ensembleK > 1: &"_s{k}" else: ""
       let outPath = dirSaida / &"pesos_ternario_{h}{suffix}.bin"
       salvarPesos(d, h, w1, b1, w2, b2, vocab, outPath)
@@ -980,10 +970,10 @@ proc main() =
         for b in 0..7:
           sumForcas0[li][b] /= ensembleK.float64
           sumForcas1[li][b] /= ensembleK.float64
-      let mEns = avaliar(sumForcas0, lobbiesTeste)
-      let aucEns = avaliar(sumForcas1, lobbiesTeste).aucTop4
+      let mEns = avaliar(sumForcas0, lobbiesTeste, forcasTop4 = sumForcas1)
+      let aucEns = mEns.aucTop4
       echo &"=== ENSEMBLE {ensembleK}x Oculto {h} (media das notas) ==="
       echo &"  ensemble: pares {mEns.paresAcerto * 100:.2f}%, mesmo nivel {mEns.paresMesmoNivel * 100:.2f}% ({mEns.nParesMesmoNivel} pares), AUC top4 {aucEns:.4f}, MAE {mEns.maeColocacao:.3f}"
 
-when isMainModule:
+when isMainModule and not defined(gpuTrainerTestInclude):
   main()
