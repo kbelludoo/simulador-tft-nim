@@ -1,7 +1,7 @@
 ## Suite de testes das regras do simulador offline de TFT.
 
 import std/[unittest, json, os, tables]
-import ../src/[tft_rng, tft_types, tft_judge, tft_ternary, tft_engine, tft_export, tft_mbvm_store]
+import ../src/[tft_rng, tft_types, tft_judge, tft_ternary, tft_combat, tft_policy, tft_engine, tft_export, tft_mbvm_store]
 
 proc placementsAreUnique(res: MatchResult): bool =
   var seen: array[1..NumPlayers, bool]
@@ -229,3 +229,45 @@ suite "Regras de TFT":
     check resumo.matches == 10
     check resumo.boards == 80
     check resumo.edges == 80
+
+  test "Combate mecanico independente: coerencia e determinismo 20/20":
+    let bStrong = Board(
+      level: 5,
+      units: @[
+        UnitInstance(unitId: CostRange[3][0], star: 2, components: [8, 10, 13], compCount: 3),
+        UnitInstance(unitId: CostRange[4][0], star: 2, components: [23, 19, -1], compCount: 2),
+        UnitInstance(unitId: CostRange[2][0], star: 2, components: [26, -1, -1], compCount: 1)
+      ]
+    )
+    let bWeak = Board(
+      level: 5,
+      units: @[
+        UnitInstance(unitId: CostRange[1][0], star: 1, components: [-1, -1, -1], compCount: 0),
+        UnitInstance(unitId: CostRange[1][0] + 1, star: 1, components: [-1, -1, -1], compCount: 0),
+        UnitInstance(unitId: CostRange[1][0] + 2, star: 1, components: [-1, -1, -1], compCount: 0)
+      ]
+    )
+    var rng0 = initRng(123456'u64)
+    let refRes = resolveMechanicalCombat(bStrong, bWeak, rng0)
+    check refRes.aWon == true
+    check refRes.survivingUnits >= 1
+    check refRes.durationSec > 0.0'f32
+    for _ in 1..20:
+      var rng = initRng(123456'u64)
+      let r = resolveMechanicalCombat(bStrong, bWeak, rng)
+      check r.aWon == refRes.aWon
+      check r.survivingUnits == refRes.survivingUnits
+      check r.durationSec == refRes.durationSec
+
+  test "Arena mecanica com juizes mistos gera colocacoes unicas 1..8":
+    ativarJulgadoraTernaria("pesos/pesos_ternario_512.bin")
+    var judges: array[NumPlayers, JudgeFn]
+    var policies: array[NumPlayers, PolicyParams]
+    let pol = defaultPolicy()
+    for i in 0..<NumPlayers:
+      judges[i] = if (i and 1) == 0: forcaTernaria else: forcaRegraFixa
+      policies[i] = pol
+    let res = simulateArenaMatch(20270102'u64, 1, judges, policies, cmMechanical)
+    check placementsAreUnique(res)
+    for i in 0..<NumPlayers:
+      check res.players[i].reward == res.players[i].placement

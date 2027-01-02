@@ -165,6 +165,7 @@ type
 var gTernaryLoaded*: bool = false
 var gTernaryModel*: TernaryJudge
 var gEnsembleModels*: seq[TernaryJudge] = @[]
+var gEnsembleSlots*: array[4, seq[TernaryJudge]]
 
 var tlAccBuf {.threadvar.}: seq[float32]
 var tlFeatIdx {.threadvar.}: seq[cint]
@@ -464,3 +465,24 @@ proc forcaTernariaEnsemble*(board: Board): float64 {.nimcall.} =
     for i in 0..<n:
       soma += avaliarTabuleiro(gEnsembleModels[i], board)
     soma / n.float64
+
+proc ativarEnsembleSlot*(slot: int, caminhos: seq[string]) =
+  doAssert slot >= 0 and slot < 4, "Slot deve estar em 0..3."
+  doAssert caminhos.len > 0, "Lista de pesos vazia para slot."
+  gEnsembleSlots[slot] = newSeq[TernaryJudge](caminhos.len)
+  for i, p in caminhos:
+    gEnsembleSlots[slot][i] = carregarJulgadoraTernaria(p)
+
+proc evalSlot(slot: int, board: Board): float64 {.inline.} =
+  {.gcsafe.}:
+    let n = gEnsembleSlots[slot].len
+    doAssert n > 0, "Slot ternario nao carregado: " & $slot
+    var soma = 0.0
+    for i in 0..<n:
+      soma += avaliarTabuleiro(gEnsembleSlots[slot][i], board)
+    soma / n.float64
+
+proc forcaTernariaSlot0*(board: Board): float64 {.nimcall.} = evalSlot(0, board)
+proc forcaTernariaSlot1*(board: Board): float64 {.nimcall.} = evalSlot(1, board)
+proc forcaTernariaSlot2*(board: Board): float64 {.nimcall.} = evalSlot(2, board)
+proc forcaTernariaSlot3*(board: Board): float64 {.nimcall.} = evalSlot(3, board)

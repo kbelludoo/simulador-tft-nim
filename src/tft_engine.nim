@@ -1,7 +1,12 @@
 ## Motor de simulacao offline de TFT (8 jogadores, economia, loja, pool e combate).
 
 import std/[algorithm, math]
-import tft_rng, tft_types, tft_judge, tft_policy
+import tft_rng, tft_types, tft_judge, tft_policy, tft_combat
+
+type
+  CombatMode* = enum
+    cmJudgeSigmoid
+    cmMechanical
 
 proc calcInterest*(gold: int): int {.inline.} =
   if gold <= 0: 0
@@ -423,9 +428,10 @@ proc initPlayer(id: int, seed: uint64, matchIndex: int): Player =
   for s in 0..<ShopSize:
     result.shop[s] = -1
 
-proc simulateMatchWithPolicies*(seed: uint64, matchIndex: int,
-                                judge: JudgeFn,
-                                policies: array[NumPlayers, PolicyParams]): MatchResult =
+proc simulateArenaMatch*(seed: uint64, matchIndex: int,
+                         judges: array[NumPlayers, JudgeFn],
+                         policies: array[NumPlayers, PolicyParams],
+                         combatMode: CombatMode = cmMechanical): MatchResult =
   var rng = initRng(seed xor (uint64(matchIndex) * 0x9E3779B97F4A7C15'u64))
   var pool = initPool()
   var players: array[NumPlayers, Player]
@@ -453,7 +459,7 @@ proc simulateMatchWithPolicies*(seed: uint64, matchIndex: int,
       for _ in 0..<dropN:
         players[i].itemBag.add(rng.nextInt(NumComponents))
       players[i].shop = rollShop(pool, players[i].level, rng)
-      playPlanningPhase(players[i], pool, rng, round, judge, policies[i])
+      playPlanningPhase(players[i], pool, rng, round, judges[i], policies[i])
 
     # Pareamento deterministico dos vivos
     var aliveIds: array[NumPlayers, int]
@@ -477,13 +483,26 @@ proc simulateMatchWithPolicies*(seed: uint64, matchIndex: int,
       let b = aliveIds[pairIdx + 1]
       pairIdx += 2
 
-      let diffAB = clamp(players[a].lastPower - players[b].lastPower, -20.0, 20.0)
-      let probA = 1.0 / (1.0 + exp(-diffAB))
-      let aWon = rng.nextFloat() < probA
+      var aWon: bool
+      var winUnitsLeft: int
+      if combatMode == cmMechanical:
+        let cr = resolveMechanicalCombat(
+          Board(units: players[a].board, level: players[a].level),
+          Board(units: players[b].board, level: players[b].level),
+          rng
+        )
+        aWon = cr.aWon
+        winUnitsLeft = clamp(cr.survivingUnits, 1, 6)
+      else:
+        let diffAB = clamp(players[a].lastPower - players[b].lastPower, -20.0, 20.0)
+        let probA = 1.0 / (1.0 + exp(-diffAB))
+        aWon = rng.nextFloat() < probA
+        let loserIdx = if aWon: b else: a
+        winUnitsLeft = clamp((if aWon: players[a].board.len else: players[b].board.len) -
+                             (if abs(diffAB) < 0.8: max(1, players[loserIdx].board.len - 1) else: players[loserIdx].board.len div 2), 1, 4)
+
       let winner = if aWon: a else: b
       let loser = if aWon: b else: a
-      let winUnitsLeft = clamp((if aWon: players[a].board.len else: players[b].board.len) -
-                               (if abs(diffAB) < 0.8: max(1, players[loser].board.len - 1) else: players[loser].board.len div 2), 1, 4)
       let dmg = max(1, baseDmg + winUnitsLeft)
 
       players[winner].gold += 1
@@ -502,14 +521,28 @@ proc simulateMatchWithPolicies*(seed: uint64, matchIndex: int,
     if aliveCount mod 2 == 1:
       let solo = aliveIds[aliveCount - 1]
       let ghost = aliveIds[0]
-      let diffSG = clamp(players[solo].lastPower - players[ghost].lastPower, -20.0, 20.0)
-      let probS = 1.0 / (1.0 + exp(-diffSG))
-      if rng.nextFloat() < probS:
+      var soloWon: bool
+      var lossUnits: int
+      if combatMode == cmMechanical:
+        let cr = resolveMechanicalCombat(
+          Board(units: players[solo].board, level: players[solo].level),
+          Board(units: players[ghost].board, level: players[ghost].level),
+          rng
+        )
+        soloWon = cr.aWon
+        lossUnits = clamp(cr.survivingUnits, 1, 6)
+      else:
+        let diffSG = clamp(players[solo].lastPower - players[ghost].lastPower, -20.0, 20.0)
+        let probS = 1.0 / (1.0 + exp(-diffSG))
+        soloWon = rng.nextFloat() < probS
+        lossUnits = max(1, players[ghost].board.len div 2)
+
+      if soloWon:
         players[solo].gold += 1
         inc players[solo].winStreak
         players[solo].lossStreak = 0
       else:
-        let dmg = max(1, baseDmg + max(1, players[ghost].board.len div 2))
+        let dmg = max(1, baseDmg + lossUnits)
         players[solo].hp -= dmg
         inc players[solo].lossStreak
         players[solo].winStreak = 0
@@ -576,6 +609,14 @@ proc simulateMatchWithPolicies*(seed: uint64, matchIndex: int,
       units: p.board,
       traits: calcTraits(Board(units: p.board, level: p.level))
     )
+
+proc simulateMatchWithPolicies*(seed: uint64, matchIndex: int,
+                                judge: JudgeFn,
+                                policies: array[NumPlayers, PolicyParams]): MatchResult =
+  var judges: array[NumPlayers, JudgeFn]
+  for i in 0..<NumPlayers:
+    judges[i] = judge
+  simulateArenaMatch(seed, matchIndex, judges, policies, cmJudgeSigmoid)
 
 proc simulateMatch*(seed: uint64, matchIndex: int = 1, judge: JudgeFn = forcaRegraFixa): MatchResult =
   var policies: array[NumPlayers, PolicyParams]
