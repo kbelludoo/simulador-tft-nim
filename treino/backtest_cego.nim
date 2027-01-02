@@ -1,5 +1,6 @@
-## Backtest cego temporal em partidas ineditas coletadas pela VPS apos o treino.
-## Garante overlap == 0 deduplicando explicitamente contra os match_id de dataset_234k.bin.
+## Backtest em cache de avaliacao separado (cronologia requer manifesto).
+## Descarta IDs repetidos contra o cache antigo e novo; isso nao prova
+## cronologia nem corpus de treino de cada modelo sem manifesto.
 
 import std/[algorithm, json, math, os, sets, streams, strformat, strutils, tables, times]
 
@@ -42,6 +43,8 @@ type
     paresMesmoNivel: float64
     nPares: int
     nParesMesmoNivel: int
+    nParesEmpatados: int
+    nParesMesmoNivelEmpatados: int
     aucTop4: float64
     maeColocacao: float64
 
@@ -153,6 +156,8 @@ proc lerMatchIds(cachePath: string): HashSet[string] =
     let ml = fs.readInt32().int
     var mid = newString(ml)
     if ml > 0: discard fs.readData(addr mid[0], ml)
+    if mid.len == 0 or mid != mid.strip():
+      raise newException(ValueError, "Cache antigo possui match_id vazio/invalido")
     result.incl(mid)
     for _ in 0..7:
       fs.setPosition(fs.getPosition() + 16) # pl, nv, se, ti
@@ -168,7 +173,7 @@ proc detectRegion(matchId: string): string =
   else: "OUTRA"
 
 proc carregarNovas(cachePath: string, seenOld: HashSet[string], statsMap: Table[string, UnitAttr]):
-    tuple[lobbies: seq[BacktestLobby], vocab: seq[string], overlap: int, otherSet: int, puladas: int] =
+    tuple[lobbies: seq[BacktestLobby], vocab: seq[string], overlap: int, invalidId: int, otherSet: int, puladas: int] =
   var fs = newFileStream(cachePath, fmRead)
   if fs == nil: quit("Erro ao abrir cache novo: " & cachePath)
   defer: fs.close()
@@ -282,7 +287,9 @@ proc carregarNovas(cachePath: string, seenOld: HashSet[string], statsMap: Table[
         idx: idx,
         val: val
       )
-    if mid in seenOld or mid in seenNew:
+    if mid.len == 0 or mid != mid.strip():
+      inc result.invalidId
+    elif mid in seenOld or mid in seenNew:
       inc result.overlap
     elif not validSet:
       inc result.otherSet
@@ -301,21 +308,36 @@ proc avaliar(s0, s1: seq[array[8, float64]], lobbies: seq[BacktestLobby], filter
       for j in (i + 1)..7:
         if s0[li][order[j]] > s0[li][order[i]]:
           swap(order[i], order[j])
-    for pos in 0..7:
-      let bi = order[pos]
-      somaMae += abs((pos + 1).float64 - lob.boards[bi].placement.float64)
-      nBoards += 1.0
-      aucPairs.add((s1[li][bi], if lob.boards[bi].placement <= 4: 1 else: 0))
+    # Equal predictions do not determine a ranking. Report the expected
+    # absolute placement error over every tied position, not slot order.
+    var first = 0
+    while first < 8:
+      var last = first + 1
+      while last < 8 and s0[li][order[last]] == s0[li][order[first]]:
+        inc last
+      for pos in first..<last:
+        let bi = order[pos]
+        for rank in first..<last:
+          somaMae += abs((rank + 1).float64 - lob.boards[bi].placement.float64) /
+                     (last - first).float64
+        nBoards += 1.0
+        aucPairs.add((s1[li][bi], if lob.boards[bi].placement <= 4: 1 else: 0))
+      first = last
     for i in 0..6:
       for j in (i + 1)..7:
         if lob.boards[i].placement == lob.boards[j].placement: continue
         let realAWon = lob.boards[i].placement < lob.boards[j].placement
+        let tied = s0[li][i] == s0[li][j]
         let predAWon = s0[li][i] > s0[li][j]
+        let credit = if tied: 0.5
+                     elif predAWon == realAWon: 1.0 else: 0.0
         pares += 1.0
-        if predAWon == realAWon: acertos += 1.0
+        acertos += credit
+        if tied: inc result.nParesEmpatados
         if lob.boards[i].nivel == lob.boards[j].nivel:
           paresNv += 1.0
-          if predAWon == realAWon: acertosNv += 1.0
+          acertosNv += credit
+          if tied: inc result.nParesMesmoNivelEmpatados
   result.nPares = pares.int
   result.nParesMesmoNivel = paresNv.int
   result.paresAcerto = if pares > 0: acertos / pares else: 0.0
@@ -375,7 +397,7 @@ proc main() =
   echo "Lendo partidas novas (backtest_novas.bin)..."
   let loaded = carregarNovas(newCache, seenOld, statsMap)
   let lobbies = loaded.lobbies
-  echo &"Partidas ineditas validas (DA_*19): {lobbies.len} | overlap descartado: {loaded.overlap} | outros sets: {loaded.otherSet} | puladas tar: {loaded.puladas}"
+  echo &"Partidas com IDs distintos do cache antigo (DA_*19): {lobbies.len} | overlap descartado: {loaded.overlap} | IDs invalidos: {loaded.invalidId} | outros sets: {loaded.otherSet} | puladas tar: {loaded.puladas}"
   if lobbies.len == 0:
     quit("Nenhuma partida inedita encontrada!")
 
@@ -386,10 +408,11 @@ proc main() =
   let mBase = avaliar(baseS0, baseS0, lobbies)
   echo &"Pares totais: {mBase.nPares} | Pares mesmo nivel: {mBase.nParesMesmoNivel}"
   echo ""
-  echo "=== RESULTADO GLOBAL (BACKTEST CEGO TEMPORAL) ==="
-  echo "Modelo                       | Geral % | Mesmo Nivel % | AUC top4 | MAE"
-  echo "-----------------------------+---------+---------------+----------+-------"
-  echo &"{\"Baseline simples\":<28} | {mBase.paresAcerto*100:>6.2f}% | {mBase.paresMesmoNivel*100:>12.2f}% | {mBase.aucTop4:>8.4f} | {mBase.maeColocacao:>5.3f}"
+  echo "=== RESULTADO GLOBAL (BACKTEST COM IDs DISTINTOS DO CACHE ANTIGO) ==="
+  echo "Empate de score: meio ponto; MAE: expectativa uniforme nas colocacoes empatadas; AUC com rank medio."
+  echo "Modelo                       | Geral % | Mesmo Nivel % | AUC top4 | MAE   | Empates"
+  echo "-----------------------------+---------+---------------+----------+-------+--------"
+  echo &"{\"Baseline simples\":<28} | {mBase.paresAcerto*100:>6.2f}% | {mBase.paresMesmoNivel*100:>12.2f}% | {mBase.aucTop4:>8.4f} | {mBase.maeColocacao:>5.3f} | {mBase.nParesEmpatados:>7}"
 
   type ModelSpec = tuple[label: string, paths: seq[string]]
   var specs: seq[ModelSpec] = @[
@@ -420,7 +443,7 @@ proc main() =
     if not allOk: continue
     let res = evalEnsemble(sp.paths, loaded.vocab, lobbies)
     let m = avaliar(res.s0, res.s1, lobbies)
-    echo &"{sp.label:<28} | {m.paresAcerto*100:>6.2f}% | {m.paresMesmoNivel*100:>12.2f}% | {m.aucTop4:>8.4f} | {m.maeColocacao:>5.3f}"
+    echo &"{sp.label:<28} | {m.paresAcerto*100:>6.2f}% | {m.paresMesmoNivel*100:>12.2f}% | {m.aucTop4:>8.4f} | {m.maeColocacao:>5.3f} | {m.nParesEmpatados:>7}"
     if sp.label == "Ensemble 4x2048 (P:*)":
       champS0 = res.s0
       champS1 = res.s1
@@ -443,5 +466,5 @@ proc main() =
   echo ""
   echo &"Tempo total backtest: {epochTime() - t0:.2f}s"
 
-when isMainModule:
+when isMainModule and not defined(backtestTestInclude):
   main()
