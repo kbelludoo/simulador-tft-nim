@@ -9,6 +9,7 @@
 
 import std/[json, strutils, tables]
 import tft_types
+import tft_stats_real
 
 {.emit: """
 #include <stdint.h>
@@ -147,6 +148,19 @@ type
     idxUnit: array[NumUnits, array[1..3, int]]
     idxTraitQ: array[NumTraits, int]
     idxTraitTier: array[NumTraits, array[1..3, int]]
+    # Indices das 12 features P:* de atributos de patch / cap de tabuleiro
+    idxPatchHpTotal: int
+    idxPatchAdTotal: int
+    idxPatchDpsTotal: int
+    idxPatchEhpTotal: int
+    idxPatchCustoTotal: int
+    idxPatchCustoMedio: int
+    idxPatchCusto4_2s: int
+    idxPatchCusto5_2s: int
+    idxPatchFrontline: int
+    idxPatchBackline: int
+    idxPatchMaxHpUnit: int
+    idxPatchMaxDpsUnit: int
 
 var gTernaryLoaded*: bool = false
 var gTernaryModel*: TernaryJudge
@@ -243,6 +257,18 @@ proc carregarJulgadoraTernaria*(caminho: string): TernaryJudge =
     result.idxTraitQ[t] = lookupOrNeg1(result.vocab, "TQ:" & tn)
     for tier in 1..3:
       result.idxTraitTier[t][tier] = lookupOrNeg1(result.vocab, "T:" & tn & ":" & $tier)
+  result.idxPatchHpTotal = lookupOrNeg1(result.vocab, "P:hp_total")
+  result.idxPatchAdTotal = lookupOrNeg1(result.vocab, "P:ad_total")
+  result.idxPatchDpsTotal = lookupOrNeg1(result.vocab, "P:dps_total")
+  result.idxPatchEhpTotal = lookupOrNeg1(result.vocab, "P:ehp_total")
+  result.idxPatchCustoTotal = lookupOrNeg1(result.vocab, "P:custo_total")
+  result.idxPatchCustoMedio = lookupOrNeg1(result.vocab, "P:custo_medio")
+  result.idxPatchCusto4_2s = lookupOrNeg1(result.vocab, "P:custo4_2s")
+  result.idxPatchCusto5_2s = lookupOrNeg1(result.vocab, "P:custo5_2s")
+  result.idxPatchFrontline = lookupOrNeg1(result.vocab, "P:frontline")
+  result.idxPatchBackline = lookupOrNeg1(result.vocab, "P:backline")
+  result.idxPatchMaxHpUnit = lookupOrNeg1(result.vocab, "P:max_hp_unit")
+  result.idxPatchMaxDpsUnit = lookupOrNeg1(result.vocab, "P:max_dps_unit")
 
   # Constroi planos de bits +1/-1 transpostos [entrada * (oculto/8)] e fallback int8
   result.w1T_i8 = newSeq[int8](d * h)
@@ -294,6 +320,18 @@ proc extrairFeatures(m: TernaryJudge, board: Board) =
   var somaEstrelas = 0
   var totalItens = 0
   var carries = 0
+  var hpTotal = 0.0'f32
+  var adTotal = 0.0'f32
+  var dpsTotal = 0.0'f32
+  var ehpTotal = 0.0'f32
+  var custoTotal = 0.0'f32
+  var custoSoma = 0.0'f32
+  var custo4_2s = 0.0'f32
+  var custo5_2s = 0.0'f32
+  var frontline = 0.0'f32
+  var backline = 0.0'f32
+  var maxHpUnit = 0.0'f32
+  var maxDpsUnit = 0.0'f32
 
   for u in board.units:
     if u.unitId < 0 or u.unitId >= NumUnits:
@@ -302,6 +340,26 @@ proc extrairFeatures(m: TernaryJudge, board: Board) =
     inc nUnidades
     somaEstrelas += star
     m.addFeat(m.idxUnit[u.unitId][star], 1.0'f32)
+
+    let a = UnitStatsCatalog[u.unitId]
+    let hpMult = if star == 1: 1.0'f32 elif star == 2: 1.8'f32 else: 3.24'f32
+    let adMult = if star == 1: 1.0'f32 elif star == 2: 1.5'f32 else: 2.25'f32
+    let costMult = if star == 1: 1.0'f32 elif star == 2: 3.0'f32 else: 9.0'f32
+    let hp = a.hp * hpMult
+    let ad = a.damage * adMult
+    let dps = ad * a.attackSpeed
+    let ehp = hp * (1.0'f32 + (a.armor + a.magicResist) / 200.0'f32)
+    hpTotal += hp
+    adTotal += ad
+    dpsTotal += dps
+    ehpTotal += ehp
+    custoTotal += a.cost.float32 * costMult
+    custoSoma += a.cost.float32
+    if a.cost == 4 and star >= 2: custo4_2s += 1.0'f32
+    if a.cost == 5 and star >= 2: custo5_2s += 1.0'f32
+    if a.range <= 2.0'f32: frontline += 1.0'f32 else: backline += 1.0'f32
+    if hp > maxHpUnit: maxHpUnit = hp
+    if dps > maxDpsUnit: maxDpsUnit = dps
 
     if not seenUnit[u.unitId]:
       seenUnit[u.unitId] = true
@@ -339,6 +397,22 @@ proc extrairFeatures(m: TernaryJudge, board: Board) =
   m.addFeat(m.idxNumItems, totalItens.float32 / 18.0'f32)
   m.addFeat(m.idxNumCarry3, carries.float32 / 3.0'f32)
   m.addFeat(m.idxNumLevel, board.level.float32 / 10.0'f32)
+
+  let custoMedio = if nUnidades > 0: (custoSoma / nUnidades.float32) / 5.0'f32 else: 0.0'f32
+  template addNz(idx: int, v: float32) =
+    if v != 0.0'f32: m.addFeat(idx, v)
+  addNz(m.idxPatchHpTotal, hpTotal / 15000.0'f32)
+  addNz(m.idxPatchAdTotal, adTotal / 1000.0'f32)
+  addNz(m.idxPatchDpsTotal, dpsTotal / 1000.0'f32)
+  addNz(m.idxPatchEhpTotal, ehpTotal / 20000.0'f32)
+  addNz(m.idxPatchCustoTotal, custoTotal / 80.0'f32)
+  addNz(m.idxPatchCustoMedio, custoMedio)
+  addNz(m.idxPatchCusto4_2s, custo4_2s / 4.0'f32)
+  addNz(m.idxPatchCusto5_2s, custo5_2s / 4.0'f32)
+  addNz(m.idxPatchFrontline, frontline / 10.0'f32)
+  addNz(m.idxPatchBackline, backline / 10.0'f32)
+  addNz(m.idxPatchMaxHpUnit, maxHpUnit / 4000.0'f32)
+  addNz(m.idxPatchMaxDpsUnit, maxDpsUnit / 250.0'f32)
 
 proc avaliarTabuleiro*(m: TernaryJudge, board: Board): float64 =
   let h = m.oculto

@@ -50,6 +50,21 @@ type
     aucTop4: float64
     maeColocacao: float64
 
+  UnitAttr = object
+    cost: int
+    hp: float32
+    damage: float32
+    armor: float32
+    magicResist: float32
+    attackSpeed: float32
+    range: float32
+
+  UnitFeatRef = object
+    cid: string
+    star: int
+    hasAttr: bool
+    attr: UnitAttr
+
   GpuCtx = object
     context: cl_context
     queue: cl_command_queue
@@ -699,9 +714,130 @@ proc carregarCacheBin(cachePath: string): tuple[
     else:
       result.lobbiesTreinoReal.add(keptLobbies[mi])
 
+proc carregarAtributos(path: string): Table[string, UnitAttr] =
+  let root = parseJson(readFile(path))
+  result = initTable[string, UnitAttr]()
+  for u in root["units"]:
+    let cid = u["character_id"].getStr()
+    result[cid] = UnitAttr(
+      cost: u["cost"].getInt(),
+      hp: u["hp"].getFloat().float32,
+      damage: u["damage"].getFloat().float32,
+      armor: u["armor"].getFloat().float32,
+      magicResist: u["magicResist"].getFloat().float32,
+      attackSpeed: u["attackSpeed"].getFloat().float32,
+      range: u["range"].getFloat().float32
+    )
+
+proc enriquecerLobbies(lobbies: var seq[Lobby],
+                       refs: seq[UnitFeatRef],
+                       pIdx: array[12, int]) =
+  for mi in 0..<lobbies.len:
+    for bi in 0..7:
+      var hpTotal = 0.0'f32
+      var adTotal = 0.0'f32
+      var dpsTotal = 0.0'f32
+      var ehpTotal = 0.0'f32
+      var custoTotal = 0.0'f32
+      var custoSoma = 0.0'f32
+      var nUnits = 0
+      var custo4_2s = 0.0'f32
+      var custo5_2s = 0.0'f32
+      var frontline = 0.0'f32
+      var backline = 0.0'f32
+      var maxHpUnit = 0.0'f32
+      var maxDpsUnit = 0.0'f32
+
+      for k in 0..<lobbies[mi][bi].idx.len:
+        let fi = lobbies[mi][bi].idx[k]
+        if fi >= 0 and fi < refs.len and refs[fi].hasAttr:
+          let a = refs[fi].attr
+          let star = refs[fi].star
+          let hpMult = if star == 1: 1.0'f32 elif star == 2: 1.8'f32 else: 3.24'f32
+          let adMult = if star == 1: 1.0'f32 elif star == 2: 1.5'f32 else: 2.25'f32
+          let costMult = if star == 1: 1.0'f32 elif star == 2: 3.0'f32 else: 9.0'f32
+          let hp = a.hp * hpMult
+          let ad = a.damage * adMult
+          let dps = ad * a.attackSpeed
+          let ehp = hp * (1.0'f32 + (a.armor + a.magicResist) / 200.0'f32)
+          hpTotal += hp
+          adTotal += ad
+          dpsTotal += dps
+          ehpTotal += ehp
+          custoTotal += a.cost.float32 * costMult
+          custoSoma += a.cost.float32
+          inc nUnits
+          if a.cost == 4 and star >= 2: custo4_2s += 1.0'f32
+          if a.cost == 5 and star >= 2: custo5_2s += 1.0'f32
+          if a.range <= 2.0'f32: frontline += 1.0'f32 else: backline += 1.0'f32
+          if hp > maxHpUnit: maxHpUnit = hp
+          if dps > maxDpsUnit: maxDpsUnit = dps
+
+      let custoMedio = if nUnits > 0: (custoSoma / nUnits.float32) / 5.0'f32 else: 0.0'f32
+      let vals: array[12, float32] = [
+        hpTotal / 15000.0'f32,
+        adTotal / 1000.0'f32,
+        dpsTotal / 1000.0'f32,
+        ehpTotal / 20000.0'f32,
+        custoTotal / 80.0'f32,
+        custoMedio,
+        custo4_2s / 4.0'f32,
+        custo5_2s / 4.0'f32,
+        frontline / 10.0'f32,
+        backline / 10.0'f32,
+        maxHpUnit / 4000.0'f32,
+        maxDpsUnit / 250.0'f32
+      ]
+      for j in 0..11:
+        if vals[j] != 0.0'f32:
+          lobbies[mi][bi].idx.add(pIdx[j])
+          lobbies[mi][bi].val.add(vals[j])
+
+proc enriquecerComAtributos(lobbiesTreino, lobbiesVal, lobbiesTeste: var seq[Lobby],
+                            vocab: var Table[string, int],
+                            d: var int,
+                            statsMap: Table[string, UnitAttr]) =
+  var refs = newSeq[UnitFeatRef](d)
+  var matchedFeats = 0
+  var totalUnitFeats = 0
+  for k, fi in vocab.pairs:
+    if fi >= 0 and fi < d and k.startsWith("U:"):
+      let parts = k.split(':')
+      if parts.len >= 3:
+        inc totalUnitFeats
+        let star = clamp(parseInt(parts[^1]), 1, 3)
+        let cid = parts[1..^2].join(":")
+        if statsMap.hasKey(cid):
+          refs[fi] = UnitFeatRef(cid: cid, star: star, hasAttr: true, attr: statsMap[cid])
+          inc matchedFeats
+  const patchNames: array[12, string] = [
+    "P:hp_total",
+    "P:ad_total",
+    "P:dps_total",
+    "P:ehp_total",
+    "P:custo_total",
+    "P:custo_medio",
+    "P:custo4_2s",
+    "P:custo5_2s",
+    "P:frontline",
+    "P:backline",
+    "P:max_hp_unit",
+    "P:max_dps_unit"
+  ]
+  var pIdx: array[12, int]
+  for j in 0..11:
+    pIdx[j] = d
+    vocab[patchNames[j]] = d
+    inc d
+  enriquecerLobbies(lobbiesTreino, refs, pIdx)
+  enriquecerLobbies(lobbiesVal, refs, pIdx)
+  enriquecerLobbies(lobbiesTeste, refs, pIdx)
+  echo &"Atributos de patch (P:*): +{patchNames.len} features ({matchedFeats}/{totalUnitFeats} features U:* casadas)"
+
 proc main() =
   var dirDataset = "../dataset/partidas"
   var cachePath = ""
+  var atributosPath = ""
   var dirSaida = "."
   var epocas = 25
   var baseSeed: uint64 = 1234'u64
@@ -712,6 +848,7 @@ proc main() =
     case paramStr(i)
     of "--dataset": inc i; dirDataset = paramStr(i)
     of "--cache": inc i; cachePath = paramStr(i)
+    of "--atributos": inc i; atributosPath = paramStr(i)
     of "--saida": inc i; dirSaida = paramStr(i)
     of "--epocas": inc i; epocas = parseInt(paramStr(i))
     of "--semente": inc i; baseSeed = parseBiggestUInt(paramStr(i))
@@ -721,7 +858,7 @@ proc main() =
       tamanhos = if paramStr(i) == "todos": @[512, 1024, 2048, 4096, 8192]
                  else: @[parseInt(paramStr(i))]
     else:
-      quit("Uso: treinar_gpu [--dataset DIR | --cache ARQ.bin] --saida DIR --epocas N --oculto 512|1024|2048|4096|8192|todos [--semente S] [--ensemble K]")
+      quit("Uso: treinar_gpu [--dataset DIR | --cache ARQ.bin] [--atributos ARQ.json] --saida DIR --epocas N --oculto 512|1024|2048|4096|8192|todos [--semente S] [--ensemble K]")
     inc i
 
   var gpu = initGpu(KernelPath)
@@ -786,6 +923,12 @@ proc main() =
     for p, idx in idxTreino:
       if p < nVal: lobbiesVal.add lobbiesTreino[idx]
       else: lobbiesTreinoReal.add lobbiesTreino[idx]
+
+  if atributosPath.len > 0:
+    let tAttr = epochTime()
+    let statsMap = carregarAtributos(atributosPath)
+    enriquecerComAtributos(lobbiesTreinoReal, lobbiesVal, lobbiesTeste, vocab, d, statsMap)
+    echo &"Enriquecimento concluido em {epochTime() - tAttr:.2f}s"
 
   # Limita validacao por epoca a 2.000 lobbies (early stopping rapido e estavel)
   let valEval = if lobbiesVal.len > 2000: lobbiesVal[0..<2000] else: lobbiesVal
