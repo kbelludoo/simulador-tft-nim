@@ -23,6 +23,7 @@ type
     hp: float32
     maxHp: float32
     shield: float32
+    startShieldPct: float32
     ad: float32
     armor: float32
     mr: float32
@@ -73,7 +74,7 @@ proc applyItemBonuses(cu: var CombatUnit, itemId: int) {.inline.} =
     cu.spellPower += 0.15'f32
     cu.mr += 20.0'f32
     cu.lifesteal += 0.20'f32
-    cu.shield += cu.maxHp * 0.20'f32
+    cu.startShieldPct += 0.20'f32
   of 13:                                           # SpearOfShojin
     cu.ad += 15.0'f32
     cu.spellPower += 0.20'f32
@@ -82,7 +83,7 @@ proc applyItemBonuses(cu: var CombatUnit, itemId: int) {.inline.} =
   of 14:                                           # SteraksGage
     cu.maxHp += 250.0'f32
     cu.ad += 30.0'f32
-    cu.shield += cu.maxHp * 0.18'f32
+    cu.startShieldPct += 0.18'f32
   of 15:                                           # Morellonomicon
     cu.maxHp += 150.0'f32
     cu.spellPower += 0.25'f32
@@ -109,7 +110,7 @@ proc applyItemBonuses(cu: var CombatUnit, itemId: int) {.inline.} =
     cu.maxHp += 150.0'f32
     cu.armor += 25.0'f32
     cu.spellPower += 0.20'f32
-    cu.shield += cu.maxHp * 0.25'f32
+    cu.startShieldPct += 0.25'f32
   of 21:                                           # HandOfJustice
     cu.mana += 15.0'f32
     cu.ad += 14.0'f32
@@ -145,7 +146,7 @@ proc applyItemBonuses(cu: var CombatUnit, itemId: int) {.inline.} =
   of 29:                                           # ProtectorsVow
     cu.armor += 25.0'f32
     cu.mana += 30.0'f32
-    cu.shield += cu.maxHp * 0.22'f32
+    cu.startShieldPct += 0.22'f32
   of 30:                                           # BrambleVest
     cu.armor += 65.0'f32
     cu.maxHp += 120.0'f32
@@ -244,9 +245,21 @@ proc buildTeam(board: Board, team: var array[MaxCombatUnits, CombatUnit]): int =
       targetIdx: -1
     )
 
-    for k in 0..<min(u.compCount, MaxItemsPerUnit):
-      applyItemBonuses(cu, u.components[k])
-
+    # Item list order is not a position/mechanic. Stable canonical
+    # application order also avoids float addition-order discrepancies.
+    let itemN = clamp(u.compCount, 0, MaxItemsPerUnit)
+    var items = u.components
+    for k in 1..<itemN:
+      let item = items[k]
+      var j = k
+      while j > 0 and items[j-1] > item:
+        items[j] = items[j-1]
+        dec j
+      items[j] = item
+    for k in 0..<itemN:
+      applyItemBonuses(cu, items[k])
+    # All initial percentage shields use final item-adjusted HP.
+    cu.shield = cu.maxHp * cu.startShieldPct
     cu.hp = cu.maxHp
     cu.mana = min(cu.mana, cu.maxMana * 0.85'f32)
     team[n] = cu
@@ -402,7 +415,10 @@ proc countAlive(team: array[MaxCombatUnits, CombatUnit], len: int): tuple[cnt: i
       curSum += team[i].hp + team[i].shield
   result.hpPct = if maxSum > 0.0'f32: curSum / maxSum else: 0.0'f32
 
-proc resolveMechanicalCombat*(boardA, boardB: Board, rng: var Rng): CombatResult =
+proc resolveCombatWithInitiative(boardA, boardB: Board, rng: var Rng,
+                                 forcedInitiative = -1): CombatResult =
+  ## forcedInitiative is private and used only for mirrored regression tests.
+  ## The public resolver randomizes the first side from its supplied RNG.
   var teamA: array[MaxCombatUnits, CombatUnit]
   var teamB: array[MaxCombatUnits, CombatUnit]
   let lenA = buildTeam(boardA, teamA)
@@ -415,10 +431,15 @@ proc resolveMechanicalCombat*(boardA, boardB: Board, rng: var Rng): CombatResult
   if lenB == 0:
     return CombatResult(aWon: true, survivingUnits: max(1, lenA), durationSec: 0.25'f32)
 
+  # Alternating ticks alone does not remove initiative bias: attack
+  # cadence can always land on the same parity. Randomize the phase
+  # once per nonempty combat, preserving deterministic seeded replay.
+  let aFirstOdd = if forcedInitiative < 0: rng.nextInt(2) == 0
+                  else: forcedInitiative == 1
   var tick = 0
   while tick < MaxCombatTicks:
     inc tick
-    if (tick and 1) == 1:
+    if ((tick and 1) == 1) == aFirstOdd:
       stepTeam(teamA, lenA, teamB, lenB, rng)
       stepTeam(teamB, lenB, teamA, lenA, rng)
     else:
@@ -444,3 +465,6 @@ proc resolveMechanicalCombat*(boardA, boardB: Board, rng: var Rng): CombatResult
     survivingUnits: max(1, if aWins: aStat.cnt else: bStat.cnt),
     durationSec: MaxCombatTicks.float32 * CombatDt
   )
+
+proc resolveMechanicalCombat*(boardA, boardB: Board, rng: var Rng): CombatResult =
+  resolveCombatWithInitiative(boardA, boardB, rng)
